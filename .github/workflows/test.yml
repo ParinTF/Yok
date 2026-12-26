@@ -35,21 +35,28 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       # Docker Desktop on Windows is a Linux daemon inside WSL 2. Runners do not have it,
-      # so start the same kind of daemon by hand and let docker.exe talk to it.
+      # so set up the same thing by hand and let docker.exe talk to it.
+      - name: Keep WSL running between steps
+        shell: pwsh
+        run: |
+          "[general]`ninstanceIdleTimeout=-1`n[wsl2]`nvmIdleTimeout=-1" | Set-Content "$HOME\.wslconfig"
       - uses: Vampire/setup-wsl@v6
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
           additional-packages: docker.io
-      - name: Start Docker inside WSL
-        shell: pwsh
+      - name: Open Docker in WSL to docker.exe
+        shell: wsl-bash {0}
         run: |
-          $log = "$env:RUNNER_TEMP\dockerd.log"
-          # installing the package already started a daemon that docker.exe cannot reach
-          $start = 'systemctl stop docker.socket docker; exec dockerd --tls=false -H tcp://0.0.0.0:2375'
-          Start-Process wsl -ArgumentList "-d Ubuntu-24.04 -u root -- sh -c `"$start`"" -RedirectStandardError $log
-          foreach ($i in 1..60) { docker info *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
-          Get-Content $log -Tail 15
+          mkdir -p /etc/systemd/system/docker.service.d
+          printf '[Service]\nExecStart=\nExecStart=/usr/bin/dockerd --tls=false -H tcp://0.0.0.0:2375 -H fd://\n' \
+            > /etc/systemd/system/docker.service.d/override.conf
+          systemctl daemon-reload
+          systemctl restart docker
           docker version
+      - run: docker version
       - run: uv run pytest -q --durations=5
       - run: uv run yok demo
+      - if: failure()
+        shell: wsl-bash {0}
+        run: uptime; journalctl --unit docker --no-pager --lines 40
