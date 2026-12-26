@@ -45,7 +45,9 @@ jobs:
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\dockerd.log"
-          Start-Process wsl -ArgumentList "-d Ubuntu-24.04 -u root dockerd --tls=false -H tcp://0.0.0.0:2375" -RedirectStandardError $log
+          # installing the package already started a daemon that docker.exe cannot reach
+          $start = 'systemctl stop docker.socket docker; exec dockerd --tls=false -H tcp://0.0.0.0:2375'
+          Start-Process wsl -ArgumentList "-d Ubuntu-24.04 -u root -- sh -c `"$start`"" -RedirectStandardError $log
           foreach ($i in 1..60) { docker info *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
           Get-Content $log -Tail 15
           docker version
