@@ -1,0 +1,53 @@
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run ruff check . && uv run ruff format --check .
+      - run: uv run pytest -q --durations=5
+        env:
+          YOK_ONLINE: "1"
+      - run: uv run yok demo
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      # Docker Desktop on Windows is a Linux daemon inside WSL 2. Runners do not have it,
+      # so start the same kind of daemon by hand and let docker.exe talk to it.
+      - uses: Vampire/setup-wsl@v6
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: docker.io
+      - name: Start Docker inside WSL
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\dockerd.log"
+          Start-Process wsl -ArgumentList "-d Ubuntu-24.04 -u root dockerd --tls=false -H tcp://0.0.0.0:2375" -RedirectStandardError $log
+          foreach ($i in 1..60) { docker info *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 2 }
+          Get-Content $log -Tail 15
+          docker version
+      - run: uv run pytest -q --durations=5
+      - run: uv run yok demo
