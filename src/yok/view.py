@@ -1,0 +1,171 @@
+"""พิมพ์สิ่งที่เกิดขึ้นลงจอดำ หลายตัวทำพร้อมกันได้ แต่ละบรรทัดจึงบอกว่าใครพูด"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from rich.console import Console
+from rich.padding import Padding
+from rich.syntax import Syntax
+from rich.table import Table
+from rich.text import Text
+
+from .agents import Proof, prose
+from .loop import BLOCK
+from .report import REASONS, name
+from .session import Result
+
+COLORS = ("magenta", "yellow", "cyan", "green", "blue")
+
+
+class View:
+    def __init__(self, console: Console, detail: bool = False) -> None:
+        self.console = console
+        self.detail = detail  # พิมพ์คำสั่งกับผลลัพธ์ของทุกรอบด้วย
+        self._thoughts: dict[str, str] = {}
+        self._racing = False
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        handler = getattr(self, f"_on_{event['event']}", None)
+        if handler:
+            handler(event)
+
+    def _on_preparing(self, event: dict[str, Any]) -> None:
+        self.console.print("ลงของที่ repo นี้ต้องใช้ก่อน ทำครั้งเดียว รอบหน้าใช้ของเดิม")
+        self.console.print(Text(f"$ {event['setup']}", "dim"))
+
+    def _on_start(self, event: dict[str, Any]) -> None:
+        self.console.print(Text.assemble(("อาการ  ", "dim"), (event["bug"], "bold")))
+
+    def _on_begin(self, event: dict[str, Any]) -> None:
+        if event["actor"] == "tester":
+            self._title("เขียนเทสต์ที่จับบั๊กนี้")
+        elif event["actor"].startswith("fixer") and not self._racing:
+            self._racing = True
+            self._title("ลงมือแก้")
+
+    def _on_suite(self, event: dict[str, Any]) -> None:
+        if not event["ok"]:
+            self.console.print(
+                Text(
+                    f"\nระวัง: เทสต์เดิม ({event['command']}) ล้มอยู่ก่อนแล้ว "
+                    "เลยใช้เช็กไม่ได้ว่าแก้แล้วมีส่วนอื่นพังไหม",
+                    "yellow",
+                )
+            )
+
+    def _on_reply(self, event: dict[str, Any]) -> None:
+        self._thoughts[event["actor"]] = prose(BLOCK.sub("", event["text"]))
+
+    def _on_command(self, event: dict[str, Any]) -> None:
+        good = event["exit_code"] == 0
+        status = (f"exit {event['exit_code']}", "green" if good else "yellow")
+        self._say(event["actor"], self._thoughts.get(event["actor"], ""), status)
+        if self.detail:
+            code = Syntax(event["command"].strip(), "bash", background_color="default")
+            self.console.print(Padding.indent(code, 4))
+            self._quote(event["output"])
+
+    def _on_bad_format(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], "ตอบผิดรูปแบบ ขอให้ตอบใหม่", ("", ""))
+
+    def _on_passed(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], "เทสต์ผ่านในสำเนาสะอาด ส่งต่อให้ตัวจับผิด", ("ผ่าน", "green"))
+
+    def _on_caught(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], event["note"], ("โดนจับผิด", "bold red"))
+        self._thoughts[event["actor"]] = ""
+
+    def _on_cleared(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], "ตัวจับผิดหาที่ผิดไม่เจอ", ("รอด", "bold green"))
+
+    def _on_dispute(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], f"ไม่เห็นด้วย: {event['answer']}", ("รอคนตัดสิน", "yellow"))
+
+    def _on_verify(self, event: dict[str, Any]) -> None:
+        actor = event["actor"]
+        if event["ignored"]:
+            self._say(actor, f"แก้ไฟล์ที่ห้ามแตะ ตัดทิ้งแล้ว: {', '.join(event['ignored'])}", ("", ""))
+        if event["ok"] or not self._thoughts.get(actor) or not actor.startswith("fixer"):
+            return
+        self._say(actor, "บอกว่าเสร็จ แต่เทสต์ยังไม่ผ่าน", ("ยังไม่ผ่าน", "red"))
+        self._quote(event["output"])
+
+    def show_proof(self, proof: Proof) -> None:
+        """เทสต์ที่ AI เขียน ให้คนอ่านก่อนยืนยัน"""
+        self._title("เทสต์ที่ได้")
+        self.console.print(Text(proof.note))
+        added = proof.patch.decode(errors="replace").splitlines()
+        code = "\n".join(line[1:] for line in added if line[:1] == "+" and line[:3] != "+++")
+        self.console.print(Text("\n" + ", ".join(proof.files), "dim"))
+        lexer = Syntax.guess_lexer(proof.files[0], code) if proof.files else "text"
+        self.console.print(Syntax(code, lexer, background_color="default", word_wrap=True))
+        self.console.print(Text("\nรันตอนนี้แล้วล้ม", "dim"))
+        self._quote(proof.output)
+
+    def finish(self, result: Result) -> None:
+        self._title("ผล")
+        if len(result.repairs) > 1:
+            table = Table(box=None, padding=(0, 2, 0, 0), header_style="dim")
+            for heading in ("", "ผล", "แก้กี่บรรทัด", "รอบ", "โดนจับผิด"):
+                table.add_column(heading)
+            for repair in result.repairs:
+                won = repair is result.winner
+                table.add_row(
+                    name(repair.actor) + (" ชนะ" if won else ""),
+                    "ผ่าน" if repair.solved else "ไม่ผ่าน",
+                    str(repair.lines),
+                    str(repair.steps),
+                    str(len(repair.found) + len(repair.disputes)),
+                    style="bold green" if won else "",
+                )
+            self.console.print(table)
+            self.console.print()
+
+        patch = _clip(result.patch.decode(errors="replace"), 80)
+        if patch:
+            self.console.print(Syntax(patch, "diff", background_color="default", word_wrap=True))
+            self.console.print()
+        if result.winner:
+            self.console.print(Text("แก้สำเร็จ", "bold green"))
+            self.console.print(Text(result.winner.summary))
+            for dispute in result.winner.disputes:
+                self.console.print(Text(f"รอตัดสิน: {dispute.proof.note}", "yellow"))
+        else:
+            reasons = sorted({REASONS[repair.reason] for repair in result.repairs})
+            self.console.print(Text(f"ยังแก้ไม่ได้ ({', '.join(reasons)})", "bold red"))
+        used = (
+            f"{result.seconds:.0f} วินาที  {result.usage.total:,} token  หลักฐานอยู่ใน {result.folder}"
+        )
+        self.console.print(Text(used, "dim"))
+
+    def _title(self, text: str) -> None:
+        self.console.print()
+        self.console.rule(text, align="left", style="dim")
+
+    def _say(self, actor: str, text: str, status: tuple[str, str]) -> None:
+        line = Text.assemble((f"{name(actor)}  ", _color(actor)), " ".join(text.split()))
+        if status[0]:
+            line.append(f"  {status[0]}", status[1])
+        self.console.print(line)
+
+    def _quote(self, output: str) -> None:
+        if output:
+            self.console.print(Padding.indent(Text(_clip(output), "dim"), 4))
+
+
+def _color(actor: str) -> str:
+    number = actor.partition("-")[2]
+    if actor.startswith("critic"):
+        return "red"
+    return COLORS[(int(number) - 1) % len(COLORS)] if number else "bold"
+
+
+def _clip(text: str, limit: int = 12) -> str:
+    """ย่อให้พอดูบนจอ ฉบับเต็มอยู่ใน trace.jsonl"""
+    lines = text.splitlines()
+    if len(lines) <= limit:
+        return text.rstrip()
+    head, tail = limit // 2, limit - limit // 2
+    hidden = f"... อีก {len(lines) - limit} บรรทัด ..."
+    return "\n".join([*lines[:head], hidden, *lines[-tail:]])

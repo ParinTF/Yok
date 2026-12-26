@@ -1,0 +1,1013 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ใบสั่งซ่อม</title>
+    <style>
+      /*FONTS*/
+
+      /* ใบสั่งซ่อมของอู่ มีสำเนาสีชมพู เหลือง ฟ้า คนแก้แต่ละตัวถือคนละสำเนา */
+      :root {
+        color-scheme: light;
+        --desk: #c3d2c8;
+        --sheet: #f4f9f2;
+        --rule: #9fb8a6;
+        --ink: #1b2a5a;
+        --soft: #4a5680;
+        --pen: #1f3fae;
+        --red: #ad1d27;
+        --green: #176238;
+        --code:
+          ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace, "Sarabun";
+      }
+      .copy-0 {
+        --copy: #fffef9;
+      }
+      .copy-1 {
+        --copy: #f8dade;
+      }
+      .copy-2 {
+        --copy: #f8ebac;
+      }
+      .copy-3 {
+        --copy: #d2e5f5;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 1.25rem 1.75rem 3rem 1rem;
+        background: var(--desk);
+        color: var(--ink);
+        font:
+          1.0625rem/1.6 "Sarabun",
+          sans-serif;
+      }
+      h1,
+      h2,
+      p,
+      dl,
+      dd,
+      ol,
+      pre {
+        margin: 0;
+        padding: 0;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      :focus-visible {
+        outline: 3px solid var(--pen);
+        outline-offset: 2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+
+      .sheet {
+        max-width: 68rem;
+        margin: 0 auto;
+        padding: 1.25rem clamp(1rem, 3vw, 2.25rem) 2.25rem;
+        background: var(--sheet);
+        box-shadow:
+          4px 4px 0 #f8dade,
+          8px 8px 0 #f8ebac,
+          12px 12px 0 #d2e5f5;
+      }
+
+      .top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.25rem 1.5rem;
+      }
+      .top h1 {
+        font-size: 1.5rem;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      .top time {
+        color: var(--soft);
+      }
+      .top select {
+        margin-left: auto;
+        max-width: min(100%, 22rem);
+        padding: 0.3rem 0.5rem;
+        background: none;
+        border: 1px solid var(--rule);
+        border-radius: 2px;
+      }
+
+      .form {
+        position: relative;
+        margin-top: 0.75rem;
+        border-top: 2px solid var(--ink);
+      }
+      .form div {
+        display: grid;
+        grid-template-columns: 7.5rem 1fr;
+        align-items: baseline;
+        padding: 0.45rem 0;
+        border-bottom: 1px solid var(--rule);
+      }
+      .form .warn {
+        color: var(--red);
+      }
+      .form dt {
+        color: var(--soft);
+      }
+      .form .bug {
+        padding-right: 10rem;
+        color: var(--pen);
+        font:
+          1.75rem/1.45 "Sriracha",
+          "Sarabun",
+          cursive;
+        white-space: pre-line;
+      }
+      .stamp {
+        position: absolute;
+        top: 0.9rem;
+        right: 0.25rem;
+        padding: 0.15rem 0.8rem 0.25rem;
+        border: 3px double currentColor;
+        border-radius: 6px;
+        font-size: 1.5rem;
+        font-weight: 600;
+        line-height: 1.4;
+        rotate: -7deg;
+        mix-blend-mode: multiply;
+      }
+      .stamp.good {
+        color: var(--green);
+      }
+      .stamp.bad {
+        color: var(--red);
+      }
+      .stamp.fresh {
+        animation: stamp 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+      }
+      @keyframes stamp {
+        from {
+          scale: 1.7;
+          opacity: 0;
+        }
+      }
+
+      .player {
+        display: flex;
+        align-items: center;
+        gap: 0.9rem;
+        margin: 1.5rem 0 0.6rem;
+      }
+      .player button {
+        flex: none;
+        min-width: 6rem;
+        min-height: 2.75rem;
+        padding: 0.3rem 1rem;
+        background: var(--ink);
+        color: var(--sheet);
+        border: 0;
+        border-radius: 2px;
+        cursor: pointer;
+      }
+      .player button:disabled {
+        background: none;
+        color: var(--ink);
+        box-shadow: inset 0 0 0 1px var(--rule);
+        cursor: default;
+      }
+      .player input {
+        flex: 1;
+        min-width: 0;
+        accent-color: var(--ink);
+      }
+      .player output {
+        flex: none;
+        min-width: 6.5rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .lanes {
+        display: grid;
+        gap: 3px;
+      }
+      .lane {
+        display: grid;
+        grid-template-columns: 14rem 1fr;
+        align-items: center;
+        gap: 0 1rem;
+        width: 100%;
+        padding: 0.55rem 0.9rem 0.55rem 0.65rem;
+        background: var(--copy);
+        border: 0;
+        border-left: 6px solid transparent;
+        text-align: left;
+        cursor: pointer;
+      }
+      .lane[aria-pressed="true"] {
+        border-left-color: var(--ink);
+      }
+      .lane b {
+        display: block;
+        font-weight: 600;
+        line-height: 1.35;
+      }
+      .lane small {
+        display: block;
+        font-size: 0.94rem;
+        line-height: 1.35;
+      }
+      .lane .bad {
+        color: var(--red);
+      }
+      .lane .good {
+        color: var(--green);
+        font-weight: 600;
+      }
+
+      .track {
+        position: relative;
+        display: block;
+        height: 2rem;
+        border-bottom: 1px solid var(--soft);
+      }
+      .track i {
+        position: absolute;
+        top: 0.35rem;
+        bottom: 0.35rem;
+        min-width: 2px;
+        color: var(--ink);
+      }
+      .track i.critic {
+        color: var(--red);
+      }
+      .think {
+        background: repeating-linear-gradient(135deg, currentColor 0 1.5px, transparent 1.5px 5px);
+      }
+      .run {
+        background: currentColor;
+      }
+      .run.failed {
+        background: none;
+        box-shadow: inset 0 0 0 2px currentColor;
+      }
+      .check {
+        background: linear-gradient(currentColor, currentColor) center / 100% 3px no-repeat;
+      }
+      .track u {
+        position: absolute;
+        top: 50%;
+        display: grid;
+        place-items: center;
+        width: 1.4rem;
+        height: 1.4rem;
+        translate: -50% -50%;
+        border-radius: 50%;
+      }
+      .track u.good {
+        background: var(--green);
+      }
+      .track u.bad {
+        background: var(--red);
+      }
+      .track u::before,
+      .track u::after {
+        content: "";
+        grid-area: 1 / 1;
+        width: 0.75rem;
+        height: 0.16rem;
+        background: #fff;
+      }
+      .track u.bad::before {
+        rotate: 45deg;
+      }
+      .track u.bad::after {
+        rotate: -45deg;
+      }
+      .track u.good::before {
+        width: 0.75rem;
+        rotate: -50deg;
+        translate: 0.12rem 0;
+      }
+      .track u.good::after {
+        width: 0.4rem;
+        rotate: 45deg;
+        translate: -0.2rem 0.13rem;
+      }
+
+      .key {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.1rem 1.25rem;
+        margin-top: 0.5rem;
+        color: var(--soft);
+        font-size: 0.94rem;
+      }
+      .key span {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .key i {
+        width: 1.4rem;
+        height: 0.8rem;
+        color: var(--ink);
+      }
+      .key i.critic {
+        color: var(--red);
+      }
+
+      .work {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+        gap: 1.75rem 2.25rem;
+        margin-top: 1.75rem;
+      }
+      .work h2 {
+        font-size: 1.2rem;
+        font-weight: 600;
+        line-height: 1.4;
+      }
+      .evidence {
+        display: grid;
+        align-content: start;
+        gap: 1.75rem;
+      }
+      .evidence p {
+        margin-top: 0.15rem;
+      }
+
+      pre {
+        margin-top: 0.5rem;
+        padding: 0.6rem 0.75rem;
+        overflow-x: auto;
+        background: #e5eee4;
+        font: 0.875rem/1.6 var(--code);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      pre span {
+        display: block;
+        min-height: 1.6em;
+        padding-left: 1.2em;
+        text-indent: -1.2em;
+      }
+      pre .file {
+        color: var(--soft);
+      }
+      pre .add {
+        background: #cbe5cd;
+        color: #0f4a28;
+      }
+      pre .cut {
+        background: #f6d3d6;
+        color: #8a1420;
+      }
+      pre .gap {
+        height: 0;
+        min-height: 0;
+        margin: 0.5rem 0;
+        border-top: 1px dashed var(--rule);
+      }
+      details {
+        margin-top: 0.4rem;
+      }
+      summary {
+        width: fit-content;
+        padding: 0.15rem 0;
+        cursor: pointer;
+        text-decoration: underline;
+        text-decoration-color: var(--rule);
+        text-underline-offset: 0.25em;
+      }
+
+      .steps {
+        list-style: none;
+        margin-top: 0.5rem;
+        border-top: 1px solid var(--rule);
+      }
+      .steps li {
+        position: relative;
+        padding: 0.7rem 0 0.8rem 4.25rem;
+        border-bottom: 1px solid var(--rule);
+      }
+      .steps time {
+        position: absolute;
+        left: 0;
+        color: var(--soft);
+        font-variant-numeric: tabular-nums;
+      }
+      .steps .critic {
+        color: var(--red);
+      }
+      .steps .critic pre {
+        color: var(--ink);
+      }
+      .steps .good {
+        color: var(--green);
+        font-weight: 600;
+      }
+      .steps .bad {
+        color: var(--red);
+        font-weight: 600;
+      }
+      .steps .good pre,
+      .steps .bad pre,
+      .steps details {
+        color: var(--ink);
+        font-weight: 400;
+      }
+      .steps strong {
+        font-weight: 600;
+      }
+
+      .empty {
+        padding: 2rem 0;
+      }
+      .empty code {
+        padding: 0.1rem 0.4rem;
+        background: #e5eee4;
+        font-family: var(--code);
+        font-size: 0.94em;
+      }
+
+      @media (max-width: 46rem) {
+        body {
+          padding: 0 9px 2rem 0;
+        }
+        .sheet {
+          padding-top: 1rem;
+          box-shadow:
+            3px 3px 0 #f8dade,
+            6px 6px 0 #f8ebac,
+            9px 9px 0 #d2e5f5;
+        }
+        .top select {
+          width: 100%;
+          margin-left: 0;
+        }
+        .form div {
+          grid-template-columns: 1fr;
+        }
+        .form .bug {
+          padding-right: 0;
+          font-size: 1.5rem;
+        }
+        .top time {
+          flex-basis: 100%;
+          margin-top: -0.35rem;
+        }
+        .stamp {
+          top: -4rem;
+          right: 0;
+          font-size: 1.2rem;
+        }
+        .player {
+          flex-wrap: wrap;
+        }
+        .player input {
+          order: 3;
+          flex-basis: 100%;
+          min-height: 2rem;
+        }
+        .player output {
+          margin-left: auto;
+        }
+        .lane {
+          grid-template-columns: 1fr;
+          padding-top: 0.45rem;
+        }
+        .lane > span:first-child {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0 0.6rem;
+        }
+        .work {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .steps li {
+          padding-left: 0;
+        }
+        .steps time {
+          position: static;
+          display: block;
+          line-height: 1.3;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .stamp.fresh {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="top">
+        <h1>ใบสั่งซ่อม</h1>
+        <time id="date"></time>
+        <select id="runs" aria-label="เลือกงาน" hidden></select>
+      </header>
+      <p class="empty" id="empty">
+        ยังไม่มีงาน เปิด Terminal อีกอันแล้วสั่ง <code>uv run yok demo</code> งานจะขึ้นที่นี่เอง
+      </p>
+      <div id="job" hidden>
+        <dl class="form" id="form"></dl>
+        <div class="player">
+          <button id="play" type="button">เล่นซ้ำ</button>
+          <input id="seek" type="range" min="0" max="1000" value="1000" aria-label="ตำแหน่งเวลา" />
+          <output id="clock"></output>
+        </div>
+        <div class="lanes" id="lanes"></div>
+        <div class="key" aria-hidden="true">
+          <span><i class="think"></i>คิด</span>
+          <span><i class="run"></i>รันคำสั่ง</span>
+          <span><i class="run failed"></i>คำสั่งล้ม</span>
+          <span><i class="check"></i>ตรวจในสำเนาสะอาด</span>
+          <span><i class="run critic"></i>ตัวจับผิด</span>
+        </div>
+        <div class="work">
+          <section class="evidence" id="evidence" aria-label="หลักฐาน"></section>
+          <section id="steps" aria-label="ทีละขั้น"></section>
+        </div>
+      </div>
+    </main>
+    <script>
+      "use strict";
+      // ถ้าเป็นไฟล์ที่ส่งออกมา ข้อมูลจะฝังอยู่ตรงนี้ ถ้าเปิดจาก yok web จะเป็น null แล้วไปถามเซิร์ฟเวอร์แทน
+      const EMBEDDED = /*EMBEDDED*/ null;
+      const QUIET_LIMIT = 12 * 60 * 1000; // เงียบนานกว่านี้ถือว่างานหยุดไปแล้ว เทสต์รันได้นานสุด 10 นาที
+
+      let id = "";
+      let events = [];
+      let arrived = 0; // เวลาที่เหตุการณ์ล่าสุดมาถึงหน้านี้
+      let at = null; // ตำแหน่งที่ดูอยู่เป็นวินาที null คือล่าสุด
+      let playing = false;
+      let picked = null; // เลนที่เลือก null คือเลือกให้เอง
+      let follow = true; // มีงานใหม่แล้วกระโดดไปดูให้
+      let drawn = "";
+      let stamped = "";
+      const opened = new Set();
+
+      const $ = (name) => document.getElementById(name);
+
+      // ทุกข้อความมาจาก AI หรือโค้ดของคนอื่น จึงใส่เป็นตัวหนังสือล้วน ไม่เคยใส่เป็น HTML
+      function el(tag, props, ...kids) {
+        const node = document.createElement(tag);
+        for (const [key, value] of Object.entries(props ?? {})) {
+          if (key in node) node[key] = value;
+          else node.setAttribute(key, value);
+        }
+        node.append(...kids.flat(Infinity).filter((kid) => kid || kid === 0));
+        return node;
+      }
+
+      const last = () => events[events.length - 1];
+      const over = () => ["finish", "error"].includes(last()?.event) || silent();
+      // ถ้ากำลังรอคนยืนยันเทสต์อยู่ เงียบนานแค่ไหนก็ไม่ถือว่าหยุด
+      const silent = () =>
+        last().event !== "proof" &&
+        Date.now() - Date.parse(events[0].started) - last().t * 1000 > QUIET_LIMIT;
+      const total = () => (over() ? last().t : last().t + (performance.now() - arrived) / 1000);
+      const seconds = (value) => value.toFixed(value < 100 ? 1 : 0);
+
+      /* สรุปสถานะ ณ เวลาหนึ่ง จากเหตุการณ์ทั้งหมดที่เกิดก่อนเวลานั้น */
+      function summarize(until) {
+        const state = { lanes: new Map(), seen: 0 };
+        const lane = (number) => {
+          if (!state.lanes.has(number)) {
+            state.lanes.set(number, { number, clock: until, segments: [], marks: [], events: [] });
+          }
+          return state.lanes.get(number);
+        };
+        // จองเลนให้ครบทุกตัวตั้งแต่แรก หน้าจะได้ไม่ขยับตอนตัวใหม่เริ่มทำ
+        if (events.some((event) => event.actor === "tester")) lane(0);
+        for (let number = 1; number <= events[0].racers; number += 1) lane(number);
+        for (const event of events) {
+          if (event.t > until) break;
+          state.seen += 1;
+          if (event.actor === "job") {
+            state[event.event] = event;
+            continue;
+          }
+          const number = Number(event.actor.split("-")[1] ?? 0);
+          const mine = lane(number);
+          if (!mine.events.length) mine.clock = event.t;
+          const critic = event.actor.startsWith("critic");
+          const kind = { reply: "think", command: "run" }[event.event] ?? "check";
+          if (event.t - mine.clock > 0.02 && event.event !== "begin") {
+            const failed = event.event === "command" && event.exit_code !== 0;
+            mine.segments.push({ from: mine.clock, to: event.t, kind, critic, failed });
+          }
+          mine.clock = event.t;
+          mine.events.push(event);
+          if (event.event === "caught") mine.marks.push({ t: event.t, good: false });
+          if (event.event === "verify" && !critic) {
+            const caught = mine.events[mine.events.length - 2]?.event === "caught";
+            if (!caught) mine.marks.push({ t: event.t, good: event.ok });
+          }
+          if (event.event === "end") mine.end = event;
+        }
+        return state;
+      }
+
+      function nameOf(actor) {
+        const [role, number] = actor.split("-");
+        return { tester: "คนเขียนเทสต์", fixer: `ตัวที่ ${number}`, critic: "ตัวจับผิด" }[role];
+      }
+
+      function statusOf(lane, state) {
+        const event = lane.events[lane.events.length - 1];
+        if (!event) return { text: lane.number ? "รอเทสต์ก่อน" : "กำลังเริ่ม", tone: "" };
+        if (lane.end) {
+          if (!lane.end.solved) return { text: "ไม่ผ่าน", tone: "bad" };
+          const won = state.finish?.winner === lane.end.actor;
+          return { text: `${won ? "ชนะ " : ""}แก้ ${lane.end.lines} บรรทัด`, tone: won ? "good" : "" };
+        }
+        if (lane.number === 0 && event.event === "verify" && event.ok)
+          return { text: "เทสต์พร้อมแล้ว", tone: "" };
+        if (state.finish || state.error) return { text: "หยุด", tone: "" };
+        if (event.event === "caught") return { text: "โดนจับผิด กำลังแก้", tone: "bad", kind: "think" };
+        if (event.event === "proof") return { text: "รอคนยืนยันเทสต์", tone: "", kind: "check" };
+        if (event.event === "passed" || event.actor.startsWith("critic")) {
+          return { text: "ตัวจับผิดกำลังหาที่ผิด", tone: "bad", kind: "think", critic: true };
+        }
+        if (event.event === "reply") {
+          const running = /^`{3,}(bash|sh|shell)/m.test(event.text);
+          return running
+            ? { text: "กำลังรันคำสั่ง", tone: "", kind: "run" }
+            : { text: "กำลังตรวจ", tone: "", kind: "check" };
+        }
+        return { text: "กำลังคิด", tone: "", kind: "think" };
+      }
+
+      /* ---- วาด ---- */
+
+      function draw() {
+        if (!events.length) return;
+        const until = at ?? total();
+        const state = summarize(until);
+        const shown = picked ?? favourite(state);
+        drawLanes(state, until, shown);
+        $("clock").textContent = `${seconds(Math.min(until, total()))} / ${seconds(total())} วิ`;
+        $("play").textContent = !over() ? "กำลังทำ" : playing ? "หยุด" : "เล่นซ้ำ";
+        $("play").disabled = !over();
+        if (document.activeElement !== $("seek") || playing) $("seek").value = (until / total()) * 1000;
+
+        // ส่วนที่เหลือเปลี่ยนเฉพาะตอนมีเหตุการณ์ใหม่ ไม่ต้องวาดทุกเฟรม
+        const signature = `${id}/${state.seen}/${shown}`;
+        if (signature === drawn) return;
+        drawn = signature;
+        drawForm(state);
+        drawEvidence(state);
+        drawSteps(state.lanes.get(shown), state);
+      }
+
+      function favourite(state) {
+        if (state.finish?.winner) return Number(state.finish.winner.split("-")[1]);
+        const started = [...state.lanes.values()].filter((lane) => lane.events.length);
+        const racing = started.map((lane) => lane.number).filter((number) => number > 0);
+        return racing.length ? Math.min(...racing) : 0;
+      }
+
+      function drawForm(state) {
+        const { start, finish, error, suite } = state;
+        const proof = proofOf(state);
+        const when = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short" });
+        $("date").textContent = when.format(new Date(start.started));
+        document.title = `${start.bug.split("\n")[0]} | ใบสั่งซ่อม`;
+        let stamp = null;
+        if (finish) stamp = finish.solved ? ["ซ่อมแล้ว", "good"] : ["ยังไม่ผ่าน", "bad"];
+        else if (error || (at === null && silent())) stamp = ["หยุดกลางทาง", "bad"];
+        const key = stamp ? `${id}/${stamp[0]}` : "";
+        const fresh = key && key !== stamped ? " fresh" : "";
+        stamped = key;
+        const row = (label, value, kind) =>
+          el("div", {}, el("dt", {}, label), el("dd", { className: kind ?? "" }, value));
+        $("form").replaceChildren(
+          ...[
+            row("อาการ", start.bug, "bug"),
+            start.note && row("หมายเหตุ", start.note),
+            row("ซ่อมที่", start.repo),
+            proof && row("พิสูจน์ด้วย", proof.note),
+            suite &&
+              row(
+                "เทสต์เดิม",
+                suite.ok ? "ผ่านอยู่ก่อนแล้ว และต้องผ่านหลังแก้ด้วย" : "ล้มอยู่ก่อนแล้ว เลยใช้เช็กไม่ได้ว่าส่วนอื่นพังไหม",
+                suite.ok ? "" : "warn",
+              ),
+            finish?.summary && row("สาเหตุ", finish.summary),
+            error && row("หยุดเพราะ", error.message),
+          ].filter(Boolean),
+        );
+        if (stamp) $("form").append(el("span", { className: `stamp ${stamp[1]}${fresh}` }, stamp[0]));
+      }
+
+      function drawLanes(state, until, shown) {
+        const place = (value) => `${(Math.min(value, until) / Math.max(total(), 1)) * 100}%`;
+        const lanes = [...state.lanes.values()].sort((a, b) => a.number - b.number);
+        const nodes = lanes.map((lane) => {
+          const status = statusOf(lane, state);
+          const segments = [...lane.segments];
+          if (status.kind && until > lane.clock) segments.push({ from: lane.clock, to: until, ...status });
+          const track = el(
+            "span",
+            { className: "track" },
+            segments.map((part) => {
+              const node = el("i", {
+                className: `${part.kind}${part.critic ? " critic" : ""}${part.failed ? " failed" : ""}`,
+              });
+              node.style.left = place(part.from);
+              node.style.width = `calc(${place(part.to)} - ${place(part.from)} - 1px)`;
+              return node;
+            }),
+            lane.marks.map((mark) => {
+              const node = el("u", { className: mark.good ? "good" : "bad" });
+              node.style.left = `clamp(.7rem, ${place(mark.t)}, calc(100% - .7rem))`;
+              return node;
+            }),
+          );
+          const caught = lane.events.filter((event) => event.event === "caught").length;
+          const extra = lane.end && caught ? ` โดนจับผิด ${caught} ครั้ง` : "";
+          const title = lane.number ? `ตัวที่ ${lane.number}` : "คนเขียนเทสต์";
+          const node = el(
+            "button",
+            { type: "button", className: `lane copy-${lane.number ? ((lane.number - 1) % 3) + 1 : 0}` },
+            el("span", {}, el("b", {}, title), el("small", { className: status.tone }, status.text + extra)),
+            track,
+          );
+          node.setAttribute("aria-pressed", String(lane.number === shown));
+          node.dataset.lane = lane.number;
+          return node;
+        });
+        const focused = document.activeElement?.dataset?.lane;
+        $("lanes").replaceChildren(...nodes);
+        if (focused !== undefined) nodes.find((node) => node.dataset.lane === focused)?.focus();
+      }
+
+      const proofOf = (state) =>
+        state.lanes
+          .get(0)
+          ?.events.filter((event) => event.event === "proof")
+          .pop();
+
+      function drawEvidence(state) {
+        const parts = [];
+        const winner = state.finish?.winner && state.lanes.get(Number(state.finish.winner.split("-")[1]));
+        if (winner) parts.push(el("div", {}, el("h2", {}, "สิ่งที่แก้"), diff(winner.end.patch)));
+        const proof = proofOf(state);
+        if (proof) {
+          parts.push(
+            el(
+              "div",
+              {},
+              el("h2", {}, "เทสต์ที่จับบั๊กนี้"),
+              diff(proof.patch, true),
+              fold(`proof/${proof.t}`, "ผลตอนยังไม่แก้", el("pre", {}, proof.output)),
+            ),
+          );
+        }
+        const caught = [...state.lanes.values()].flatMap((lane) =>
+          lane.events.filter((event) => event.event === "caught"),
+        );
+        if (caught.length) {
+          parts.push(
+            el(
+              "div",
+              {},
+              el("h2", {}, "ที่ตัวจับผิดเจอ"),
+              caught.map((event) => [
+                el("p", {}, `${nameOf(event.actor)}: ${event.note}`),
+                fold(`caught/${event.actor}/${event.t}`, "เทสต์ที่ใช้จับ", diff(event.patch, true)),
+              ]),
+            ),
+          );
+        }
+        if (!parts.length) {
+          parts.push(el("div", {}, el("h2", {}, "หลักฐาน"), el("p", {}, "จะขึ้นตรงนี้เมื่อเทสต์หรือสิ่งที่แก้พร้อม")));
+        }
+        $("evidence").replaceChildren(...parts);
+      }
+
+      function drawSteps(lane, state) {
+        if (!lane.events.length) {
+          const title = lane.number ? `ตัวที่ ${lane.number}` : "คนเขียนเทสต์";
+          return $("steps").replaceChildren(el("h2", {}, title), el("p", {}, "ยังไม่เริ่ม"));
+        }
+        const rows = lane.events
+          .map((event, index) => step(event, lane.events[index - 1], lane.events[index + 1], state))
+          .filter(Boolean);
+        const begin = lane.events.find((event) => event.event === "begin");
+        $("steps").replaceChildren(
+          ...[
+            el("h2", {}, `${nameOf(begin.actor)} ทำอะไรบ้าง`),
+            !state.start.note && el("p", {}, `โมเดล ${begin.model}`),
+            el("ol", { className: "steps" }, rows),
+          ].filter(Boolean),
+        );
+      }
+
+      function step(event, before, after, state) {
+        const critic = event.actor.startsWith("critic");
+        const key = `${event.actor}/${event.t}`;
+        const line = (tone, text, ...more) =>
+          el("li", { className: tone }, el("time", {}, `${seconds(event.t)} วิ`), el("p", {}, text), ...more);
+
+        switch (event.event) {
+          case "reply": {
+            const code = event.text.match(/^(`{3,})(?:bash|sh|shell)[ \t]*\n([\s\S]*?)^\1[ \t]*$/m);
+            const words = prose(code ? event.text.replace(code[0], "") : event.text);
+            if (!words && !code) return null;
+            const speaker = critic ? el("strong", {}, "ตัวจับผิด ") : null;
+            const result = after?.event === "command" && after.actor === event.actor ? after : null;
+            return el(
+              "li",
+              { className: critic ? "critic" : "" },
+              el("time", {}, `${seconds(event.t)} วิ`),
+              el("p", {}, speaker, words),
+              code && el("pre", {}, code[2].trimEnd()),
+              result &&
+                fold(key, `ผลลัพธ์ (exit ${result.exit_code})`, el("pre", {}, result.output || "(ไม่มีข้อความ)")),
+            );
+          }
+          case "passed":
+            return line("good", "เทสต์ผ่านในสำเนาสะอาด ส่งต่อให้ตัวจับผิด");
+          case "caught":
+            return line("bad", `โดนจับผิด: ${event.note}`);
+          case "cleared":
+            return line("good", "ตัวจับผิดหาที่ผิดไม่เจอ");
+          case "dispute":
+            return line("bad", `ไม่เห็นด้วยกับตัวจับผิด รอคนตัดสิน: ${event.answer}`);
+          case "bad_format":
+            return line("", "ตอบผิดรูปแบบ เลยขอให้ตอบใหม่");
+          case "proof":
+            return line("", "ส่งเทสต์ให้คนดู");
+          case "answer":
+            return line(
+              event.wish ? "" : "good",
+              event.wish ? `คนขอให้แก้: ${event.wish}` : "คนยืนยันแล้วว่าตรงกับบั๊ก",
+            );
+          case "verify":
+            if (event.ok)
+              return critic || state.start.critic || event.actor === "tester"
+                ? null
+                : line("good", "เทสต์ผ่านในสำเนาสะอาด");
+            if (before?.event === "caught" || before?.event === "answer") return null;
+            return line("bad", "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", fold(key, "เหตุผล", el("pre", {}, event.output)));
+          case "end":
+            return line(
+              event.solved ? "good" : "bad",
+              event.solved ? `เสร็จ แก้ไป ${event.lines} บรรทัด` : "หมดโควตาก่อนแก้ได้",
+            );
+          default:
+            return null;
+        }
+      }
+
+      const prose = (text) =>
+        text
+          .replace(/^[ \t>*-]*(TEST|SUITE|WHY|DISPUTE):.*$/gm, "")
+          .replace(/^[ \t]*TASK_DONE[ \t]*$/gm, "")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+
+      function fold(key, title, body) {
+        const node = el("details", { open: opened.has(key) }, el("summary", {}, title), body);
+        node.addEventListener("toggle", () => (node.open ? opened.add(key) : opened.delete(key)));
+        return node;
+      }
+
+      /* แสดง patch ให้คนอ่าน ถ้า plain คือเป็นไฟล์ใหม่ทั้งไฟล์ ไม่ต้องมีเครื่องหมายบวกทุกบรรทัด */
+      function diff(patch, plain = false) {
+        const box = el("pre", {});
+        let begun = false;
+        for (const line of patch.trimEnd().split("\n")) {
+          if (/^(diff --git|index |new file|deleted file|old mode|new mode|--- )/.test(line)) continue;
+          if (line.startsWith("+++ ")) {
+            const file = line.slice(4).replace(/^b\//, "");
+            box.append(el("span", { className: "file" }, file === "/dev/null" ? "(ลบไฟล์)" : file));
+            begun = false;
+          } else if (line.startsWith("@@")) {
+            if (begun) box.append(el("span", { className: "gap" }));
+            begun = true;
+          } else if (!line.startsWith("\\")) {
+            const kind = plain ? "" : ({ "+": "add", "-": "cut" }[line[0]] ?? "");
+            box.append(el("span", { className: kind }, plain ? line.slice(1) : line));
+          }
+        }
+        return box;
+      }
+
+      /* ---- เล่นและเลื่อน ---- */
+
+      let tick = 0;
+      function frame(time) {
+        const passed = (time - tick) / 1000;
+        tick = time;
+        if (playing) {
+          at += passed * Math.max(1, total() / 40); // งานยาวแค่ไหนก็เล่นจบใน 40 วินาที
+          if (at >= total()) {
+            at = null;
+            playing = false;
+          }
+        }
+        if (events.length && (playing || !over() || drawn === "")) draw();
+        requestAnimationFrame(frame);
+      }
+
+      $("play").addEventListener("click", () => {
+        playing = !playing;
+        if (playing && at === null) at = 0;
+        if (playing) picked = null;
+        draw();
+      });
+      $("seek").addEventListener("input", (event) => {
+        const value = Number(event.target.value);
+        playing = false;
+        at = value >= 1000 ? null : (value / 1000) * total();
+        draw();
+      });
+      $("lanes").addEventListener("click", (event) => {
+        const lane = event.target.closest(".lane");
+        if (!lane) return;
+        picked = Number(lane.dataset.lane);
+        draw();
+      });
+
+      /* ---- โหลดข้อมูล ---- */
+
+      function show(name, list) {
+        id = name;
+        events = list;
+        arrived = performance.now();
+        at = picked = null;
+        playing = false;
+        drawn = "";
+        opened.clear();
+        $("empty").hidden = events.length > 0;
+        $("job").hidden = !events.length;
+        draw();
+      }
+
+      const get = async (path) => (await fetch(path)).json();
+
+      async function open(name) {
+        show(name, await get(`/api/runs/${encodeURIComponent(name)}`));
+        $("runs").value = name;
+      }
+
+      async function refresh() {
+        const list = await get("/api/runs");
+        const known = [...$("runs").options].map((option) => option.value).join("\n");
+        if (list.map((run) => run.id).join("\n") !== known) {
+          const when = new Intl.DateTimeFormat("th-TH", {
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          const label = (run) => `${when.format(new Date(run.started))} ${run.bug.split("\n")[0]}`;
+          $("runs").replaceChildren(...list.map((run) => el("option", { value: run.id }, label(run))));
+          $("runs").value = id;
+          $("runs").hidden = list.length < 2;
+        }
+        if (list.length && follow && list[0].id !== id && (!events.length || over())) await open(list[0].id);
+      }
+
+      async function poll() {
+        try {
+          if (id && !over()) {
+            const name = id;
+            const fresh = await get(`/api/runs/${encodeURIComponent(name)}?after=${events.length}`);
+            if (fresh.length && name === id) {
+              events.push(...fresh);
+              arrived = performance.now();
+              draw();
+            }
+          }
+          await refresh();
+        } catch {
+          // yok ถูกปิดไป หน้านี้ยังดูของที่โหลดมาแล้วได้
+        }
+        setTimeout(poll, 700);
+      }
+
+      $("runs").addEventListener("change", (event) => {
+        follow = event.target.selectedIndex === 0;
+        open(event.target.value);
+      });
+
+      if (EMBEDDED) show(EMBEDDED.id, EMBEDDED.events);
+      else poll();
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

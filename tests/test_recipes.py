@@ -1,0 +1,191 @@
+"""ดูให้ออกว่า repo ต้องลงอะไร และของที่ลงต้องยังอยู่ครบตอนไม่มีเน็ต"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from yok import demo
+from yok.agents import Proof
+from yok.lab import Lab
+from yok.models import Scripted
+from yok.prepare import prepare
+from yok.recipes import Recipe, detect
+from yok.sandbox import SandboxError, snapshot
+from yok.session import Job, run
+
+PIP = "SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 pip install "
+
+
+@pytest.fixture
+def make(tmp_path):
+    """สร้าง repo จากชื่อไฟล์กับเนื้อหา"""
+
+    def build(**files):
+        for name, text in files.items():
+            path = tmp_path / name.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return tmp_path
+
+    return build
+
+
+def inputs(repo):
+    return [path.relative_to(repo).as_posix() for path in detect(repo).inputs]
+
+
+def test_plain_scripts_need_nothing(make):
+    assert detect(make(**{"app.py": "", "README.md": ""})) == Recipe()
+
+
+def test_picks_requirements_that_tests_need(make):
+    names = ["requirements.txt", "requirements-dev.txt", "requirements-mypy.txt"]
+    repo = make(**dict.fromkeys([*names, "requirements__test.txt", "docs__requirements.txt"], "x"))
+    assert detect(repo).setup == (
+        f"{PIP}-r requirements/test.txt -r requirements-dev.txt -r requirements.txt"
+    )
+
+
+def test_installs_the_project_with_its_test_extras(make):
+    text = """
+[project]
+name = "x"
+optional-dependencies.tests = ["freezegun"]
+optional-dependencies.docs = ["mkdocs"]
+[dependency-groups]
+dev = ["pytest"]
+[build-system]
+requires = ["hatchling"]
+"""
+    repo = make(**{"pyproject.toml": text})
+    assert detect(repo).setup == f"{PIP}-e '.[tests]' --group dev"
+    assert inputs(repo) == ["pyproject.toml"]
+
+
+def test_app_that_is_not_a_package_gets_only_what_it_uses(make):
+    text = """
+[project]
+name = "x"
+dependencies = ["httpx>=0.27", "rich"]
+optional-dependencies.dev = ["respx"]
+"""
+    repo = make(**{"pyproject.toml": text})
+    assert detect(repo).setup == f"{PIP}'httpx>=0.27' rich respx"
+
+
+def test_settings_only_pyproject_is_not_a_project(make):
+    assert detect(make(**{"pyproject.toml": "[tool.ruff]\nline-length = 90"})) == Recipe()
+    assert detect(make(**{"pyproject.toml": "not toml ["})) == Recipe()
+
+
+def test_dotnet_restores_the_solution_or_every_project(make):
+    repo = make(**{"Shop__Shop.csproj": "", "My Tests__T.csproj": "", "Shop__obj__old.csproj": ""})
+    assert detect(repo).kind == "dotnet"
+    assert (
+        detect(repo).setup
+        == "dotnet restore 'My Tests/T.csproj' && dotnet restore Shop/Shop.csproj"
+    )
+    make(**{"Shop.sln": "", "NuGet.Config": "", "requirements.txt": ""})
+    assert detect(repo).setup == "dotnet restore Shop.sln"
+    assert sorted(inputs(repo)) == sorted(
+        ["My Tests/T.csproj", "NuGet.Config", "Shop.sln", "Shop/Shop.csproj"]
+    )
+
+
+@pytest.fixture
+def once():
+    """ข้อความที่ไม่ซ้ำใคร image ที่เทสต์รอบก่อนทิ้งไว้จะได้ไม่ถูกหยิบมาใช้"""
+    return f"true {uuid4().hex} && "
+
+
+def test_what_was_installed_is_there_offline_and_only_installed_once(image, make, once):
+    repo = make(
+        **{"old.py": "x = 1", "requirements.txt": "", ".gitignore": "kept.txt\n", "kept.txt": "k"}
+    )
+    told = []
+    setup = (
+        once
+        + "mkdir -p ~/lib obj && echo tool > ~/lib/tool && echo built > obj/built && rm -f old.py"
+    )
+    ready = prepare(repo, snapshot(repo), setup=setup, tell=told.append)
+
+    (repo / "old.py").unlink()  # ไฟล์ที่ลบไปแล้วต้องไม่โผล่กลับมาจาก image ที่เตรียมไว้
+    (repo / "new.py").write_text("y = 2")
+    assert prepare(repo, snapshot(repo), setup=setup, tell=told.append) == ready
+    assert told == [setup]
+    lab = Lab(snapshot(repo), ready)
+    with lab.box() as box:
+        assert (
+            box.run("cat ~/lib/tool obj/built; ls").output
+            == "tool\nbuilt\nkept.txt\nnew.py\nobj\nrequirements.txt"
+        )
+        assert box.run("git ls-files").output == ".gitignore\nkept.txt\nnew.py\nrequirements.txt"
+        box.run("echo again > obj/built; echo change > kept.txt")
+        assert box.changed() == ("kept.txt",)
+
+    (repo / "requirements.txt").write_text("more")
+    other = prepare(repo, snapshot(repo), setup=setup)
+    assert other != ready
+    subprocess.run(["docker", "image", "rm", ready, other], capture_output=True)
+
+
+def test_failed_setup_says_what_to_do(image, make):
+    repo = make(**{"app.py": ""})
+    with pytest.raises(SandboxError, match="(?s)boom.*--setup"):
+        prepare(repo, snapshot(repo), setup="echo boom; exit 3")
+    assert prepare(repo, snapshot(repo), setup="") == image
+
+
+needs_internet = pytest.mark.skipif(
+    not os.environ.get("YOK_ONLINE"), reason="ต้องโหลดของจากเน็ต เปิดด้วย YOK_ONLINE=1"
+)
+
+
+@needs_internet
+def test_python_project_gets_its_libraries(image, make):
+    text = '[project]\nname = "x"\nversion = "1"\ndependencies = ["humanize"]\n'
+    test = "import humanize\n\ndef test_it():\n    assert humanize.intcomma(1000) == '1,000'\n"
+    repo = make(**{"pyproject.toml": text, "x.py": "", "test_x.py": test})
+    lab = Lab(snapshot(repo), prepare(repo, snapshot(repo)))
+    verdict = lab.check(["python -m pytest -q", "pytest -q"])
+    assert verdict.ok, verdict.output
+
+
+@needs_internet
+def test_whole_job_on_a_dotnet_repo(tmp_path):
+    shop = Path(shutil.copytree(demo.REPO.parent / "buggy-shop-dotnet", tmp_path / "shop"))
+    new = "Shop.Tests/TenPiecesTests.cs"
+    code = """namespace Shop.Tests;
+
+public class TenPiecesTests
+{
+    [Fact]
+    public void TenPiecesGetTheDiscount() => Assert.Equal(900m, Pricing.Subtotal(100m, 10));
+}
+"""
+    scripts = {
+        "tester": [
+            f"```bash\ncat > {new} <<'EOF'\n{code}EOF\ndotnet test --filter TenPieces\n```",
+            "TEST: dotnet test --filter TenPieces\nSUITE: dotnet test\nTASK_DONE",
+        ],
+        "fixer-1": [
+            "```bash\nsed -i 's/qty > BulkQty/qty >= BulkQty/' Shop/Pricing.cs\ndotnet test\n```",
+            "TASK_DONE",
+        ],
+    }
+    shown: list[Proof] = []
+
+    def approve(proof):
+        shown.append(proof)
+        return ""
+
+    job = Job(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
+    result = run(job, lambda actor: Scripted(scripts[actor]), approve, lambda event: None)
+    assert "Expected: 900" in shown[0].output
+    assert result.winner and len(result.commands) == 2, result.repairs
+    names = [line[6:] for line in result.patch.decode().splitlines() if line.startswith("+++ b/")]
+    assert names == [new, "Shop/Pricing.cs"]

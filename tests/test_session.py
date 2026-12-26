@@ -1,0 +1,178 @@
+"""งานเต็มตั้งแต่ต้นจนใส่ลงไฟล์จริง รันกับ Docker จริงแต่ใช้คำตอบที่เขียนเตรียมไว้"""
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+from yok import demo
+from yok.cli import main
+from yok.models import ModelError, Scripted
+from yok.session import Job, JobError, apply, latest, run
+
+SUITE = "python -m unittest -q"
+FIXED = "```bash\nsed -i 's/qty > BULK/qty >= BULK/' shop/pricing.py\n```"
+
+
+def quiet(event):
+    pass
+
+
+def yes(proof):
+    return ""
+
+
+def price(shop, qty):
+    code = f"from shop.pricing import subtotal; print(subtotal(100, {qty}))"
+    done = subprocess.run([sys.executable, "-B", "-c", code], cwd=shop, capture_output=True)
+    return float(done.stdout)
+
+
+@pytest.fixture(scope="module")
+def played(image, tmp_path_factory):
+    """เล่นเดโมหนึ่งรอบ แล้วให้หลายเทสต์ใช้ผลร่วมกัน"""
+    out = tmp_path_factory.mktemp("runs")
+    cast = demo.cast
+    demo.cast = lambda: cast(pace=0)
+    try:
+        assert main(["demo", "--out", str(out)]) == 0
+    finally:
+        demo.cast = cast
+    return out
+
+
+def test_demo_picks_the_smallest_fix_and_keeps_the_critics_test(played):
+    folder = latest(played)
+    summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    assert summary["winner"] == "fixer-2"
+    assert [(r["lines"], r["caught"]) for r in summary["racers"]] == [(2, 1), (2, 0), (12, 0)]
+    patch = (folder / "patch.diff").read_text(encoding="utf-8")
+    assert "test_ten_pieces.py" in patch and "test_review_1_1.py" in patch
+    report = (folder / "report.md").read_text(encoding="utf-8")
+    assert demo.BUG in report and "ซื้อ 9 ชิ้นก็ได้ส่วนลดไปด้วย" in report and "(ชนะ)" in report
+
+
+def test_demo_result_can_be_applied_and_checked_by_hand(played):
+    shop = played / "demo-shop"
+    assert price(shop, 10) == 1000
+    assert main(["apply", "--out", str(played)]) == 0
+    assert (price(shop, 9), price(shop, 10)) == (900, 900)
+    done = subprocess.run([sys.executable, "-B", "-m", "unittest", "-q"], cwd=shop)
+    assert done.returncode == 0
+    assert price(demo.REPO, 10) == 1000  # ต้นฉบับในโปรเจคต้องยังมีบั๊กอยู่ ไว้เล่นเดโมใหม่
+
+
+def test_failing_suite_goes_straight_to_fixing(image, shop, tmp_path):
+    # repo ซ้อนอยู่ใน git อีกตัว ซึ่งเป็นกรณีที่ git apply เคยข้ามไฟล์ไปเงียบๆ
+    subprocess.run(["git", "init", "-q", str(shop.parent)], check=True)
+    test = shop / "tests" / "test_pricing.py"
+    text = test.read_text(encoding="utf-8").replace("100, 20), 1800", "100, 10), 900")
+    test.write_text(text, encoding="utf-8")
+    job = Job(repo=shop, test=SUITE, out=tmp_path / "runs")
+    result = run(job, lambda actor: Scripted([FIXED, "แก้แล้ว\nTASK_DONE"]), yes, quiet)
+    assert result.proof is None and result.winner.summary == "แก้แล้ว"
+    assert price(shop, 10) == 1000
+    apply(result.folder)
+    assert price(shop, 10) == 900
+
+
+def test_says_when_the_old_tests_cannot_be_trusted(image, shop, tmp_path):
+    tester = [
+        demo.SCRIPT["tester"][1],
+        "TEST: python -m unittest tests.test_ten_pieces -q\nSUITE: false\nTASK_DONE",
+    ]
+    scripts = {"tester": tester, "fixer-1": [FIXED, "TASK_DONE"]}
+    job = Job(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
+    result = run(job, lambda actor: Scripted(scripts[actor]), yes, quiet)
+    assert result.winner and result.unusable == "false" and len(result.commands) == 1
+    assert "`false` ล้มอยู่ก่อนแล้ว" in (result.folder / "report.md").read_text(encoding="utf-8")
+
+
+def test_one_racer_breaking_down_does_not_stop_the_race(image, shop, tmp_path):
+    def model_for(actor):
+        if actor == "fixer-1":
+            raise ModelError("429")
+        return Scripted(demo.SCRIPT["tester"] if actor == "tester" else [FIXED, "TASK_DONE"])
+
+    job = Job(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
+    result = run(job, model_for, yes, quiet)
+    assert result.winner.actor == "fixer-2" and len(result.repairs) == 1
+
+
+def test_everyone_breaking_down_is_reported(image, shop, tmp_path):
+    def model_for(actor):
+        if actor == "tester":
+            return Scripted(demo.SCRIPT["tester"])
+        raise ModelError("เครดิตหมด")
+
+    job = Job(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
+    with pytest.raises(ModelError, match="เครดิตหมด"):
+        run(job, model_for, yes, quiet)
+    (trace,) = (tmp_path / "runs").glob("*/trace.jsonl")
+    last = json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["event"] == "error" and last["message"] == "เครดิตหมด"
+
+
+def test_unsolved_work_is_kept_but_not_applied(image, shop, tmp_path):
+    replies = {"tester": demo.SCRIPT["tester"], "fixer-1": ["```bash\necho x >> notes.txt\n```"]}
+    job = Job(repo=shop, bug=demo.BUG, max_steps=3, out=tmp_path / "runs")
+    replies["fixer-1"] *= 3
+    result = run(job, lambda actor: Scripted(replies[actor]), yes, quiet)
+    assert result.winner is None and b"notes.txt" in (result.folder / "patch.diff").read_bytes()
+    with pytest.raises(JobError, match="ยังไม่ผ่าน"):
+        apply(result.folder)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({}, "บอกอาการ"),
+        ({"test": "true"}, "ผ่านอยู่แล้ว"),
+        ({"test": "no-such-command"}, "รันคำสั่งเทสต์ไม่ได้"),
+    ],
+)
+def test_refuses_to_start_without_something_to_prove(image, shop, tmp_path, options, message):
+    with pytest.raises(JobError, match=message):
+        run(Job(repo=shop, out=tmp_path / "runs", **options), Scripted, yes, quiet)
+    assert not (tmp_path / "runs").exists()
+
+
+def test_problems_are_shown_as_messages(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    assert main(["fix", str(tmp_path / "missing"), "x"]) == 2
+    assert main(["fix", str(tmp_path), "x"]) == 2
+    assert main(["apply", "--out", str(tmp_path)]) == 2
+    screen = capsys.readouterr().out
+    assert "ไม่พบโฟลเดอร์" in screen and "ANTHROPIC_API_KEY" in screen and "ยังไม่มีผลงาน" in screen
+
+
+@pytest.fixture
+def typed(monkeypatch):
+    """แกล้งพิมพ์ตอบตอนถูกถาม แล้วคืนสิ่งที่ approve ตอบกลับ"""
+    import argparse
+    import io
+
+    from rich.console import Console
+
+    from yok.agents import Proof
+    from yok.cli import _approver
+    from yok.view import View
+
+    def answer(text):
+        monkeypatch.setattr("sys.stdin", io.StringIO(text))
+        view = View(Console(file=io.StringIO()))
+        proof = Proof(b"+++ b/t.py\n+x = 1\n", ("t.py",), "pytest", "FAILED", "note")
+        return _approver(argparse.Namespace(yes=False), view)(proof)
+
+    return answer
+
+
+def test_approval_reads_plain_answers(typed):
+    assert typed("\n") == typed("y\n") == typed("ใช่\n") == ""
+    assert typed("ลองกับ 11 ชิ้นด้วย\n") == "ลองกับ 11 ชิ้นด้วย"
+    with pytest.raises(JobError, match="เลิกแล้ว"):
+        typed("q\n")
+    with pytest.raises(JobError, match="--yes"):
+        typed("")

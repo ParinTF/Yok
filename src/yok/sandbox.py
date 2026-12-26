@@ -1,0 +1,304 @@
+"""คอนเทนเนอร์ที่โมเดลใช้ทำงาน ได้แค่สำเนาของ repo ไฟล์จริงบนเครื่องไม่ถูกแตะ"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import subprocess
+import tarfile
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from fnmatch import fnmatch
+from pathlib import Path
+
+from .loop import CommandResult
+
+IMAGES = Path(__file__).parent / "images"
+
+SKIP_DIRS = {".venv", "venv", "node_modules", "__pycache__", ".vs"}
+SECRETS = (".env", ".env.*", "*.pem", "*.key", "*.pfx")
+NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
+
+# ทุกคอนเทนเนอร์เริ่มด้วย commit เดียวกัน patch ที่ได้จึงเอาไปใส่ในสำเนาสะอาดได้พอดี
+# รายชื่อไฟล์ของ repo มาทาง stdin และถูกเก็บทั้งหมดแม้ .gitignore จะบอกให้ข้าม
+# ส่วนของที่ build แล้วเกิดขึ้น เช่น obj/ ไม่ถูกเก็บ จะได้ไม่โผล่ใน patch
+SETUP = r"""
+set -e
+git init -q -b main
+git config user.name yok
+git config user.email yok@localhost
+git config core.autocrlf false
+printf '%s\n' __pycache__/ '*.pyc' .pytest_cache/ '*.egg-info/' bin/ obj/ TestResults/ \
+  node_modules/ >> .git/info/exclude
+if [ "$1" -gt 0 ]; then
+  git --literal-pathspecs add -f --pathspec-from-file=- --pathspec-file-nul
+fi
+git add -A
+git commit -q --allow-empty -m base
+git tag yok-base
+"""
+
+# ถือว่าทุกอย่างที่มีตอนนี้เป็นจุดเริ่มต้นใหม่ diff ต่อจากนี้จะเห็นเฉพาะสิ่งที่เพิ่งเปลี่ยน
+REBASE = "git add -A && git commit -q --allow-empty -m setup && git tag -f yok-base > /dev/null"
+
+# เอาไฟล์ของ repo ออก เหลือแค่ของที่ติดตั้งหรือ build เพิ่ม เช่น node_modules กับ obj
+STRIP = "git ls-files -z | xargs -0 --no-run-if-empty rm -f && rm -rf .git"
+
+# เก็บผลลงไฟล์ก่อนแล้วค่อยตัดให้สั้น ผลยาวเป็นล้านบรรทัดจะได้ไม่ท่วมบทสนทนา
+# และโปรเซสที่โมเดลเปิดค้างไว้เบื้องหลังจะได้ไม่ทำให้เราค้างตาม
+RUNNER = r"""
+cat > /tmp/yok.sh
+ulimit -f 1048576
+timeout -k 5 "$1" bash /tmp/yok.sh > /tmp/yok.out 2>&1 < /dev/null
+code=$?
+size=$(wc -c < /tmp/yok.out)
+if [ "$size" -le 10000 ]; then
+  cat /tmp/yok.out
+else
+  head -c 4000 /tmp/yok.out
+  printf '\n... [%s bytes cut] ...\n' "$((size - 10000))"
+  tail -c 6000 /tmp/yok.out
+fi
+printf '\n<yok-exit>%s' "$code"
+"""
+EXIT_MARK = b"\n<yok-exit>"
+
+# เป็น bytes ตลอดทาง เพราะถ้าแปลงเป็นข้อความ ไฟล์ที่ขึ้นบรรทัดแบบ Windows (CRLF) จะเพี้ยน
+DIFF = ("git", "-c", "core.quotepath=off", "diff", "--cached")
+DIFF += ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+
+DOCKER_OFFLINE = (
+    "failed to connect to the docker api",
+    "cannot connect to the docker daemon",
+    "error during connect",
+)
+
+
+class SandboxError(RuntimeError):
+    """Docker หรือ git ในคอนเทนเนอร์ทำงานไม่สำเร็จ"""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """สำเนาของ repo ณ ตอนเริ่มงาน"""
+
+    tar: bytes
+    names: tuple[str, ...]  # เฉพาะไฟล์ ไม่รวมโฟลเดอร์
+
+
+def snapshot(repo: Path, skip: Path | None = None) -> Snapshot:
+    """แพ็ก repo เป็น tar ก้อนเดียว เว้น .git ของที่สร้างใหม่ได้ และไฟล์ที่น่าจะเก็บความลับ"""
+    names: list[str] = []
+
+    def keep(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        name = info.name.rsplit("/", 1)[-1]
+        if name == ".git" or (info.isdir() and name in SKIP_DIRS):
+            return None
+        if info.isdir() and name in ("bin", "obj") and _builds_dotnet(repo / info.name):
+            return None
+        if name not in NOT_SECRET and any(fnmatch(name, pattern) for pattern in SECRETS):
+            return None
+        if skip and repo / info.name == skip:
+            return None
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        if not info.isdir():
+            names.append(info.name)
+        return info
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for child in sorted(repo.iterdir()):
+            tar.add(child, arcname=child.name, filter=keep)
+    return Snapshot(buffer.getvalue(), tuple(names))
+
+
+def _builds_dotnet(folder: Path) -> bool:
+    """bin กับ obj ที่อยู่ข้างไฟล์ .csproj คือของที่ build บนเครื่องเรา เอาเข้าไปแล้วจะพัง"""
+    return any(folder.parent.glob("*.*proj"))
+
+
+def remove_all(label: str) -> None:
+    """ลบคอนเทนเนอร์ทุกตัวที่ติดป้ายนี้ ใช้เก็บกวาดตอนจบงานหรือตอนกด Ctrl+C"""
+    found = subprocess.run(
+        ["docker", "ps", "--all", "--quiet", "--filter", f"label={label}"], capture_output=True
+    )
+    if ids := found.stdout.decode().split():
+        subprocess.run(["docker", "rm", "--force", *ids], capture_output=True)
+
+
+def ensure_image(kind: str = "python") -> str:
+    """build image ของเราเองจาก images/<kind>.Dockerfile ถ้ายังไม่มี แล้วคืนชื่อ"""
+    recipe = (IMAGES / f"{kind}.Dockerfile").read_bytes()
+    name = f"yok-{kind}:{hashlib.sha256(recipe).hexdigest()[:12]}"
+    if not has_image(name):
+        _show(["docker", "build", "--tag", name, "-"], recipe)
+    return name
+
+
+def fetch_image(name: str) -> str:
+    """โหลด image ที่คนระบุมาเอง ถ้ายังไม่มีในเครื่อง"""
+    if not has_image(name):
+        _show(["docker", "pull", name])
+    return name
+
+
+def has_image(name: str) -> bool:
+    try:
+        _docker("image", "inspect", name)
+    except SandboxError as error:
+        if "no such image" not in str(error).lower():
+            raise
+        return False
+    return True
+
+
+def _show(command: list[str], stdin: bytes | None = None) -> None:
+    """ปล่อยให้ Docker พิมพ์ความคืบหน้าเอง เพราะรอบแรกต้องโหลดนาน"""
+    if subprocess.run(command, input=stdin).returncode:
+        raise SandboxError(f"เตรียม image ไม่สำเร็จ: {' '.join(command)}")
+
+
+class Sandbox:
+    """คอนเทนเนอร์หนึ่งตัวที่มีสำเนาของ repo อยู่ที่ /work และใส่ patches ไว้ให้แล้ว"""
+
+    def __init__(
+        self,
+        files: Snapshot,
+        image: str,
+        *,
+        patches: Sequence[bytes] = (),
+        label: str = "yok",
+        network: bool = False,
+        memory: str = "4g",
+        timeout: int = 120,
+    ) -> None:
+        self._files = files
+        self._image = image
+        self._patches = [patch for patch in patches if patch]
+        self._timeout = timeout
+        self._id = ""
+        self._options = [
+            "--label", label,
+            "--network", "bridge" if network else "none",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--pids-limit", "1024",
+            "--memory", memory,
+            "--workdir", "/work",
+            "--env", "LANG=C.UTF-8",
+            "--env", "PYTHONDONTWRITEBYTECODE=1",
+            "--env", "PAGER=cat",
+            "--env", "GIT_PAGER=cat",
+            "--env", "NO_COLOR=1",
+        ]  # fmt: skip
+
+    def __enter__(self) -> Sandbox:
+        # ถ้าโปรแกรมเราตายกลางทาง sleep จะหมดเวลาเองและคอนเทนเนอร์ถูกลบใน 4 ชั่วโมง
+        start = ["run", "--detach", "--rm", "--init", *self._options, "--entrypoint", "sleep"]
+        self._id = _docker(*start, self._image, "14400").decode().strip()
+        try:
+            self._exec("tar", "--no-same-owner", "-xf", "-", stdin=self._files.tar)
+            names = "\0".join(self._files.names).encode(errors="surrogateescape")
+            self._exec("bash", "-c", SETUP, "yok", str(len(self._files.names)), stdin=names)
+            for patch in self._patches:
+                self.apply(patch)
+            if self._patches:
+                self._exec("bash", "-c", REBASE)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._id:
+            subprocess.run(["docker", "rm", "--force", self._id], capture_output=True)
+            self._id = ""
+
+    def run(self, script: str, timeout: int | None = None) -> CommandResult:
+        """รันคำสั่ง bash หนึ่งชุด คำสั่งที่ล้มไม่ใช่ error ของเรา แค่ส่งผลกลับให้โมเดลอ่าน"""
+        limit = timeout or self._timeout
+        started = time.monotonic()
+        done = _call(
+            ["docker", "exec", "-i", self._id, "bash", "-c", RUNNER, "yok", str(limit)],
+            stdin=script.encode(),
+            timeout=limit + 60,
+        )
+        output, mark, code = done.stdout.rpartition(EXIT_MARK)
+        if not mark:  # ไปไม่ถึงบรรทัดสุดท้ายของ RUNNER แปลว่าพังที่ Docker ไม่ใช่ที่คำสั่งของโมเดล
+            raise SandboxError(_message(done))
+        text = output.decode(errors="replace").strip("\n")
+        if int(code) == 124:
+            text += f"\n[stopped: still running after {limit} seconds]"
+        elif int(code) == 137:
+            text += "\n[killed: ran too long or used too much memory]"
+        return CommandResult(int(code), text, round(time.monotonic() - started, 2))
+
+    def diff(self, exclude: Sequence[str] = ()) -> bytes:
+        """สิ่งที่โมเดลเปลี่ยนไปทั้งหมดเทียบกับตอนเริ่ม ถึงมันจะ commit เองก็ยังเห็น"""
+        return self._changes("--binary", paths=[".", *_except(exclude)])
+
+    def lines(self, exclude: Sequence[str] = ()) -> int:
+        """จำนวนบรรทัดที่เพิ่มรวมกับที่ลบ"""
+        rows = self._changes("--numstat", paths=[".", *_except(exclude)]).splitlines()
+        counts = [count for row in rows for count in row.split(b"\t")[:2]]
+        return sum(int(count) if count.isdigit() else 1 for count in counts)
+
+    def changed(self, paths: Sequence[str] = (".",), *options: str) -> tuple[str, ...]:
+        """รายชื่อไฟล์ใต้ paths ที่ถูกเพิ่ม แก้ หรือลบ"""
+        if not paths:
+            return ()
+        names = self._changes("--name-only", "-z", *options, paths=paths)
+        return tuple(name for name in names.decode(errors="replace").split("\0") if name)
+
+    def edited(self) -> tuple[str, ...]:
+        """เฉพาะไฟล์ที่มีอยู่ก่อนแล้วและถูกแก้หรือลบ ไม่นับไฟล์ใหม่"""
+        return self.changed((".",), "--diff-filter=a")
+
+    def apply(self, patch: bytes) -> None:
+        self._exec("git", "apply", "--index", "--whitespace=nowarn", "-", stdin=patch)
+
+    def save(self, name: str) -> None:
+        """เก็บเครื่องที่ลงของเสร็จแล้วเป็น image ใหม่ โดยไม่มีไฟล์ของ repo ติดไปด้วย"""
+        self._exec("bash", "-c", STRIP)
+        _docker("commit", "--change", "LABEL yok=", self._id, name)
+
+    def _changes(self, *options: str, paths: Sequence[str]) -> bytes:
+        self._exec("git", "add", "-A")
+        return self._exec(*DIFF, *options, "yok-base", "--", *paths)
+
+    def _exec(self, *command: str, stdin: bytes | None = None) -> bytes:
+        return _docker("exec", "-i", self._id, *command, stdin=stdin)
+
+
+def _except(paths: Sequence[str]) -> list[str]:
+    return [f":(exclude){path}" for path in paths]
+
+
+def _docker(*args: str, stdin: bytes | None = None) -> bytes:
+    done = _call(["docker", *args], stdin=stdin)
+    if done.returncode:
+        raise SandboxError(_message(done))
+    return done.stdout
+
+
+def _call(
+    command: list[str], stdin: bytes | None = None, timeout: int = 600
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(command, input=stdin or b"", capture_output=True, timeout=timeout)
+    except FileNotFoundError:
+        raise SandboxError("ไม่พบคำสั่ง docker ติดตั้ง Docker Desktop ก่อน") from None
+    except subprocess.TimeoutExpired:
+        raise SandboxError("Docker ไม่ตอบ ลองเปิด Docker Desktop ใหม่") from None
+
+
+def _message(done: subprocess.CompletedProcess[bytes]) -> str:
+    text = done.stderr.decode(errors="replace").strip()
+    if any(phrase in text.lower() for phrase in DOCKER_OFFLINE):
+        return "ต่อ Docker ไม่ได้ เปิด Docker Desktop แล้วลองใหม่"
+    return text or f"Docker จบด้วยรหัส {done.returncode}"
