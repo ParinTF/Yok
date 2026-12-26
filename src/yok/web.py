@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +21,8 @@ POLICY = (
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # บน Windows ตัวเลือกนี้แปลว่าให้สองโปรแกรมใช้พอร์ตเดียวกันได้ หน้าเว็บจะไปโผล่ผิดงาน
+    allow_reuse_address = os.name != "nt"
     out: Path
 
     @property

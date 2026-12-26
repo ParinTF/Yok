@@ -2,6 +2,8 @@
 
 [ภาษาไทย](README.th.md)
 
+[![test](https://github.com/ParinTF/Yok/actions/workflows/test.yml/badge.svg)](https://github.com/ParinTF/Yok/actions/workflows/test.yml)
+
 Describe a bug in plain words. yok writes a test that proves the bug is real, sends several AI agents to fix it in separate containers, has another agent try to break each fix, and gives you the smallest one that survives. Your files are not touched until you say so.
 
 ![A finished job in the yok web page](docs/demo.png)
@@ -15,6 +17,8 @@ The name comes from ยกเครื่อง, Thai for overhauling an engine.
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) running and [uv](https://docs.astral.sh/uv/).
 
 ```
+git clone https://github.com/ParinTF/Yok
+cd Yok
 uv sync
 uv run yok demo --web
 ```
@@ -99,3 +103,5 @@ uv run pytest
 ```
 
 Tests that need containers are skipped when Docker is not running. Set `YOK_ONLINE=1` to include the ones that download packages.
+
+Every push to `main` runs them on Linux, and on Windows against a Docker daemon in WSL 2.

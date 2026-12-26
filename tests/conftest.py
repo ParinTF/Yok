@@ -1,3 +1,4 @@
+import os
 import shutil
 from types import SimpleNamespace
 
@@ -12,10 +13,12 @@ from yok.sandbox import SandboxError, ensure_image, snapshot
 
 @pytest.fixture(scope="session")
 def image():
-    """image ของ sandbox เครื่องที่ไม่มี Docker จะข้ามเทสต์กลุ่มนี้ไป"""
+    """image ของ sandbox เครื่องที่ไม่มี Docker จะข้ามเทสต์กลุ่มนี้ไป แต่บน CI ต้องมีเสมอ"""
     try:
         return ensure_image()
     except SandboxError as error:
+        if os.environ.get("CI"):
+            raise
         pytest.skip(str(error))
 
 

@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[![test](https://github.com/ParinTF/Yok/actions/workflows/test.yml/badge.svg)](https://github.com/ParinTF/Yok/actions/workflows/test.yml)
+
 พิมพ์บอกว่าอะไรพัง แล้ว AI จะเขียนเทสต์ที่จับบั๊กนั้น แก้ และพิสูจน์ให้ดูว่าหายจริง ไฟล์จริงบนเครื่องไม่ถูกแตะจนกว่าจะสั่ง
 
 ![หน้าเว็บของ yok ตอนให้ 3 ตัวแข่งกันแก้บั๊ก](docs/demo.png)
@@ -11,6 +13,8 @@
 ต้องมี [Docker Desktop](https://www.docker.com/products/docker-desktop/) ที่เปิดอยู่ และ [uv](https://docs.astral.sh/uv/)
 
 ```
+git clone https://github.com/ParinTF/Yok
+cd Yok
 uv sync
 uv run yok demo --web
 ```
@@ -125,3 +129,5 @@ uv run pytest
 ```
 
 เครื่องที่ไม่มี Docker จะข้ามส่วนที่ต้องใช้คอนเทนเนอร์ไปเอง
+
+ทุกครั้งที่ push เข้า `main` เทสต์จะรันบน Linux และบน Windows ที่ต่อกับ Docker ใน WSL 2

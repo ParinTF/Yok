@@ -103,6 +103,26 @@ def test_diff_applies_to_a_clean_copy(repo, image, box):
     assert (repo / "gone.txt").exists()
 
 
+def test_rewriting_a_windows_file_shows_only_the_real_change(repo, image):
+    (repo / "windows.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    (repo / "open end.txt").write_bytes(b"one\r\ntwo")
+    (repo / "mixed.txt").write_bytes(b"one\r\ntwo\n")
+    with Sandbox(snapshot(repo), image) as box:
+        box.run(
+            "printf 'one\\n2\\nthree\\n' > windows.txt; printf 'one\\n2' > 'open end.txt';"
+            " printf 'one\\r\\n2\\n' > mixed.txt"
+        )
+        assert box.lines() == 6  # ไฟล์ละหนึ่งบรรทัด นับลบหนึ่งเพิ่มหนึ่ง
+        assert box.run("od -c windows.txt | head -1").output.count("\\r") == 3
+        patch = box.diff()
+        assert b"+2\r\n" in patch and b"+2\n\\ No newline" in patch
+    with Sandbox(snapshot(repo), image) as clean:
+        clean.apply(patch)
+        assert (
+            clean.run("cat windows.txt 'open end.txt' mixed.txt | od -c").output.count("\\r") == 5
+        )
+
+
 def test_diff_can_leave_out_protected_files(box):
     box.run("echo cheat > tests/test_app.py; echo fix >> app.py")
     patch = box.diff(exclude=["tests"])

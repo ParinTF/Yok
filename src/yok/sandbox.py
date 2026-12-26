@@ -20,10 +20,24 @@ SKIP_DIRS = {".venv", "venv", "node_modules", "__pycache__", ".vs"}
 SECRETS = (".env", ".env.*", "*.pem", "*.key", "*.pfx")
 NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
 
+# จดว่าไฟล์ไหนขึ้นบรรทัดแบบ Windows (CRLF) ทั้งไฟล์
+NOTE_CRLF = "{ git ls-files --eol -z | grep -z '^i/crlf ' | cut -z -f 2- || true; } > .git/yok-crlf"
+
+# AI มักเขียนไฟล์ใหม่ทั้งไฟล์ด้วย LF ถ้าของเดิมเป็น CRLF ทุกบรรทัดจะดูเหมือนถูกแก้
+# จึงเปลี่ยนกลับให้ก่อนดูว่าแก้อะไร โดยไม่ไปเติมอะไรให้บรรทัดสุดท้ายที่ไม่มีขึ้นบรรทัด
+KEEP_CRLF = r"""
+git diff --name-only -z --diff-filter=M yok-base | while IFS= read -r -d '' file; do
+  grep -qzxF -- "$file" .git/yok-crlf || continue
+  grep -qv $'\r$' "$file" || continue
+  if [ -z "$(tail -c 1 "$file")" ]; then lines=; else lines='$!'; fi
+  sed -i "${lines}s/\r*\$/\r/" "$file"
+done
+"""
+
 # ทุกคอนเทนเนอร์เริ่มด้วย commit เดียวกัน patch ที่ได้จึงเอาไปใส่ในสำเนาสะอาดได้พอดี
 # รายชื่อไฟล์ของ repo มาทาง stdin และถูกเก็บทั้งหมดแม้ .gitignore จะบอกให้ข้าม
 # ส่วนของที่ build แล้วเกิดขึ้น เช่น obj/ ไม่ถูกเก็บ จะได้ไม่โผล่ใน patch
-SETUP = r"""
+SETUP = rf"""
 set -e
 git init -q -b main
 git config user.name yok
@@ -37,10 +51,17 @@ fi
 git add -A
 git commit -q --allow-empty -m base
 git tag yok-base
+{NOTE_CRLF}
 """
 
 # ถือว่าทุกอย่างที่มีตอนนี้เป็นจุดเริ่มต้นใหม่ diff ต่อจากนี้จะเห็นเฉพาะสิ่งที่เพิ่งเปลี่ยน
-REBASE = "git add -A && git commit -q --allow-empty -m setup && git tag -f yok-base > /dev/null"
+REBASE = f"""
+set -e
+git add -A
+git commit -q --allow-empty -m setup
+git tag -f yok-base > /dev/null
+{NOTE_CRLF}
+"""
 
 # เอาไฟล์ของ repo ออก เหลือแค่ของที่ติดตั้งหรือ build เพิ่ม เช่น node_modules กับ obj
 STRIP = "git ls-files -z | xargs -0 --no-run-if-empty rm -f && rm -rf .git"
@@ -268,6 +289,7 @@ class Sandbox:
         _docker("commit", "--change", "LABEL yok=", self._id, name)
 
     def _changes(self, *options: str, paths: Sequence[str]) -> bytes:
+        self._exec("bash", "-c", KEEP_CRLF)
         self._exec("git", "add", "-A")
         return self._exec(*DIFF, *options, "yok-base", "--", *paths)
 
