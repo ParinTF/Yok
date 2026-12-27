@@ -1,0 +1,81 @@
+"""เดินดูทั้งเว็บเอง: ตามทุกลิงก์จากหน้าแรก แล้วลองส่งทุกฟอร์มที่เจอ"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections import deque
+from collections.abc import Sequence
+from typing import Any
+from urllib.parse import parse_qsl, quote
+
+from .browser import Browser, local
+
+MOST_REQUESTS = 300
+MOST_SECONDS = 90  # การตรวจหนึ่งครั้งอาจต้องเดินสองรอบ และยังมีเวลา build อีก
+SAME_SHAPE = 3  # /Items/1 /Items/2 /Items/3 พอแล้ว ไม่ต้องดูครบทุกชิ้น
+LEAVE = re.compile(r"log-?(out|off)|sign-?out", re.IGNORECASE)
+
+
+def crawl(browser: Browser, first: Sequence[str] = ()) -> tuple[list[dict[str, Any]], bool]:
+    """คืนทุกคำขอที่ส่งพร้อมคำตอบ เรียงตามลำดับจะได้ส่งซ้ำแบบเดิมได้ และบอกว่าดูครบไหม"""
+    pages: list[dict[str, Any]] = []
+    until = time.monotonic() + MOST_SECONDS
+    # ดูให้หมดก่อน แล้วค่อยกดส่งอะไร ส่วนการออกจากระบบไว้ท้ายสุด
+    looks, sends, leaves = deque([*first, "GET /"]), deque(), deque()
+    asked = set(looks)
+    shapes: dict[str, int] = {}
+
+    def add(queue: deque[str], request: str) -> None:
+        shape = _shape(request)
+        if request in asked or shapes.get(shape, 0) == SAME_SHAPE:
+            return
+        asked.add(request)
+        shapes[shape] = shapes.get(shape, 0) + 1
+        (leaves if LEAVE.search(request) else queue).append(request)
+
+    while looks or sends or leaves:
+        if len(pages) == MOST_REQUESTS or time.monotonic() > until:
+            return pages, False
+        request = (looks or sends or leaves).popleft()
+        pages.append({"request": request, **browser.visit(request)})
+        page = browser.page
+        if not page:
+            continue
+        for link in page.links:
+            if path := local(page.path, link):
+                add(looks, f"GET {path}")
+        for form in page.searches:
+            if path := local(page.path, form.action or page.path):
+                for changes in ((), form.blanks()):
+                    query = _fields(form.values(changes))
+                    add(looks, f"GET {path.partition('?')[0]}?{query}")
+        for number, form in enumerate(page.forms, 1):
+            # ฟอร์มเดียวกันที่โผล่ในหลายหน้า เช่น ช่องสมัครรับข่าวท้ายเว็บ ลองครั้งเดียวพอ
+            names = "&".join(sorted({field.name for field in form.fields}))
+            shape = _shape(f"FORM {form.action or page.path}?{names}")
+            if shape in shapes:
+                continue
+            shapes[shape] = 1
+            place = f"FORM {page.path}" + (f"#{number}" if number > 1 else "")
+            queue = leaves if LEAVE.search(form.action) else sends
+            queue.append(place)
+            if filled := _fields(form.blanks()):
+                queue.append(f"{place} {filled}")
+    return pages, True
+
+
+def _shape(request: str) -> str:
+    """ที่อยู่ที่ต่างกันแค่ตัวเลขหรือรหัส ถือว่าเป็นหน้าแบบเดียวกัน"""
+    path, _, query = request.partition("?")
+    names = sorted(name for name, _ in parse_qsl(query, True))
+    return re.sub(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+", "#", path) + "?" + "&".join(names)
+
+
+def _fields(values: Sequence[tuple[str, str]]) -> str:
+    """เขียนค่าในฟอร์มให้คนอ่านออก แปลงเฉพาะตัวที่ทำให้อ่านกลับผิด"""
+
+    def safe(text: str) -> str:
+        return re.sub(r"[%&+#=\s]", lambda found: quote(found.group()), text)
+
+    return "&".join(f"{safe(name)}={safe(value)}" for name, value in values)

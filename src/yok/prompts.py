@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from .lab import Lab
+
 DEFAULT_TASK = "แก้โค้ดให้เทสต์ที่ล้มอยู่ผ่าน"
 
 RULES = """\
 Every reply has two parts:
-1. One or two sentences on what you will do next and why, in the same language as the bug report.
+1. One or two sentences on what you will do next and why, in the language the task is written in.
 2. Exactly one fenced block that starts with ```bash and holds the commands to run. \
 If the commands contain ``` themselves, use a longer fence such as ````bash.
 
@@ -76,6 +78,59 @@ it fail. Then send a last reply with no bash block:
 If an honest try finds nothing, the last reply is the line `TEST: none` and then TASK_DONE. That \
 is a good result too."""
 
+UPGRADER = """\
+You are a software engineer moving the .NET repository at /work from {old} to {new}, inside a \
+Linux container with the {new} SDK. The people who use the site must not notice any change.
+
+{rules}
+
+Read the project files first. Move every project that targets {old}, move the packages that \
+belong to .NET to the matching version, and replace what no longer exists. Leave the rest alone: \
+no new features, no clean-up, and do not turn on Nullable, which makes empty form fields fail \
+validation. {style}
+
+The site was opened on {old} and {count} requests were sent to it: every page that links lead to, \
+and every form, sent empty and filled in. The answers are saved. `pages` builds the site, sends \
+the same requests to your version and shows what is different, so run it early. \
+`pages 'GET /some/path'` shows one full answer of your version. Times and random values are \
+already left out of the comparison. `dotnet list package --outdated` and `dotnet package search` \
+show which packages and versions exist.
+
+When the work is complete, send a last reply with no bash block: two or three sentences for the \
+owner of the site, saying what you changed besides version numbers and why, then a line that says \
+only TASK_DONE. Your changes are then applied to a clean copy of the repository, where these \
+commands have to succeed:
+
+{commands}
+
+If a difference cannot matter to anyone who uses the site, you may leave it and add a line \
+`DISPUTE: <why>` above TASK_DONE. A person has to decide then, so make the answers match when you \
+can. {critic}"""
+
+UPGRADE_CRITIC = """\
+You are a reviewer checking a move from {old} to {new}. The repository at /work, inside a Linux \
+container, already contains it. Do not change existing files.
+
+{rules}
+
+{count} requests already get the same answer from both versions: every page that links lead to, \
+and every form, sent empty and filled in. Find a request outside that list that the two versions \
+answer differently. Read the code for what the list cannot reach: APIs that no page links to, \
+pages that need a parameter, unusual form values, errors. Think about what is known to change \
+between the versions: JSON, dates and cultures, model validation, removed APIs.
+
+`pages 'GET /api/items/1' 'POST /api/items {{"qty": 1}}'` shows what the new version answers. \
+The old version is not in this container. To compare the two, send requests in your last reply, \
+with no bash block:
+- a line `WHY: <one sentence, in the language of the task, on what differs and who would notice>`
+- one or more lines such as `TRY: GET /api/items/1`, `TRY: POST /api/items {{"qty": 1}}` or \
+`TRY: FORM /Items/Create Name=x&Note=`, which opens that page and submits its form
+- a line that says only TASK_DONE
+
+They are sent in that order to a freshly started copy of each version. If the answers are the \
+same you are told so and can try others. If an honest try finds nothing, the last reply is the \
+line `TRY: none` and then TASK_DONE. That is a good result too."""
+
 # คนแก้แต่ละตัวได้แนวทางต่างกัน จะได้ไม่คิดเหมือนกันหมด
 STYLES = (
     "Aim for the smallest change that removes the cause.",
@@ -84,20 +139,23 @@ STYLES = (
 )
 
 
-def tester(network: bool, timeout: int) -> str:
-    return TESTER.format(rules=_rules(network, timeout))
+UPGRADE_STYLES = (
+    "Make the smallest change that works and keep Program.cs and Startup.cs as they are.",
+    "Before you change anything, list what this site uses that behaves differently in the new "
+    "version, and handle those on purpose.",
+    "Get to the first `pages` run as fast as you can, then work from what it shows.",
+)
+
+
+def tester(lab: Lab) -> str:
+    return TESTER.format(rules=_rules(lab))
 
 
 def fixer(
-    number: int,
-    commands: Sequence[str],
-    protected: Sequence[str],
-    critic: bool,
-    network: bool,
-    timeout: int,
+    number: int, commands: Sequence[str], protected: Sequence[str], reviewed: bool, lab: Lab
 ) -> str:
     return FIXER.format(
-        rules=_rules(network, timeout),
+        rules=_rules(lab),
         style=STYLES[(number - 1) % len(STYLES)],
         commands="\n".join(f"    {command}" for command in commands),
         protected=(
@@ -110,18 +168,46 @@ def fixer(
             "A reviewer may then send you a test that fails on your version. Fix the code if the "
             "reviewer is right. If the test expects something wrong, leave the code as it is and "
             "add a line `DISPUTE: <why the expectation is wrong>` above TASK_DONE."
-            if critic
+            if reviewed
             else ""
         ),
     ).strip()
 
 
-def critic(tag: str, network: bool, timeout: int) -> str:
-    return CRITIC.format(rules=_rules(network, timeout), tag=tag)
+def critic(tag: str, lab: Lab) -> str:
+    return CRITIC.format(rules=_rules(lab), tag=tag)
 
 
-def _rules(network: bool, timeout: int) -> str:
-    return RULES.format(
-        timeout=timeout,
-        network="Internet access is available." if network else "There is no internet access.",
-    )
+def upgrader(
+    number: int,
+    old: str,
+    new: str,
+    count: int,
+    commands: Sequence[str],
+    reviewed: bool,
+    lab: Lab,
+) -> str:
+    return UPGRADER.format(
+        rules=_rules(lab),
+        old=old,
+        new=new,
+        count=count,
+        style=UPGRADE_STYLES[(number - 1) % len(UPGRADE_STYLES)],
+        commands="\n".join(f"    {command}" for command in commands),
+        critic="A reviewer may then send you another request to match." if reviewed else "",
+    ).strip()
+
+
+def upgrade_critic(old: str, new: str, count: int, lab: Lab) -> str:
+    return UPGRADE_CRITIC.format(rules=_rules(lab), old=old, new=new, count=count)
+
+
+def _rules(lab: Lab) -> str:
+    if lab.network:
+        network = "Internet access is available."
+    elif lab.allowed:
+        hosts = ", ".join(address.removesuffix(":443") for address in lab.allowed)
+        network = f"From the internet only these can be reached: {hosts}."
+    else:
+        network = "There is no internet access."
+    return RULES.format(timeout=lab.step_timeout, network=network)

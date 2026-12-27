@@ -7,11 +7,12 @@ import io
 import subprocess
 import tarfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 
+from . import gate
 from .loop import CommandResult
 
 IMAGES = Path(__file__).parent / "images"
@@ -37,17 +38,17 @@ done
 # ทุกคอนเทนเนอร์เริ่มด้วย commit เดียวกัน patch ที่ได้จึงเอาไปใส่ในสำเนาสะอาดได้พอดี
 # รายชื่อไฟล์ของ repo มาทาง stdin และถูกเก็บทั้งหมดแม้ .gitignore จะบอกให้ข้าม
 # ส่วนของที่ build แล้วเกิดขึ้น เช่น obj/ ไม่ถูกเก็บ จะได้ไม่โผล่ใน patch
+# ใช้เฉพาะคำสั่งที่ git 2.25 รู้จัก เพราะ image ของ .NET รุ่นเก่ามีแค่นั้น
 SETUP = rf"""
 set -e
-git init -q -b main
+git init -q
+git symbolic-ref HEAD refs/heads/main
 git config user.name yok
 git config user.email yok@localhost
 git config core.autocrlf false
 printf '%s\n' __pycache__/ '*.pyc' .pytest_cache/ '*.egg-info/' bin/ obj/ TestResults/ \
   node_modules/ >> .git/info/exclude
-if [ "$1" -gt 0 ]; then
-  git --literal-pathspecs add -f --pathspec-from-file=- --pathspec-file-nul
-fi
+xargs -0 --no-run-if-empty git --literal-pathspecs add -f --
 git add -A
 git commit -q --allow-empty -m base
 git tag yok-base
@@ -89,6 +90,8 @@ EXIT_MARK = b"\n<yok-exit>"
 DIFF = ("git", "-c", "core.quotepath=off", "diff", "--cached")
 DIFF += ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
 
+LIFETIME = "14400"  # ถ้าโปรแกรมเราตายกลางทาง คอนเทนเนอร์จะปิดตัวเองใน 4 ชั่วโมง
+
 DOCKER_OFFLINE = (
     "failed to connect to the docker api",
     "cannot connect to the docker daemon",
@@ -106,6 +109,13 @@ class Snapshot:
 
     tar: bytes
     names: tuple[str, ...]  # เฉพาะไฟล์ ไม่รวมโฟลเดอร์
+
+    def replace(self, files: Mapping[str, bytes]) -> Snapshot:
+        """สำเนาเดียวกันแต่บางไฟล์มีเนื้อหาใหม่ tar ใช้ตัวที่มาทีหลังเสมอ จึงแค่ต่อท้ายพอ"""
+        buffer = io.BytesIO(self.tar)
+        with tarfile.open(fileobj=buffer, mode="a") as tar:
+            _add(tar, files, 0o644)
+        return Snapshot(buffer.getvalue(), self.names)
 
 
 def snapshot(repo: Path, skip: Path | None = None) -> Snapshot:
@@ -135,6 +145,13 @@ def snapshot(repo: Path, skip: Path | None = None) -> Snapshot:
     return Snapshot(buffer.getvalue(), tuple(names))
 
 
+def _add(tar: tarfile.TarFile, files: Mapping[str, bytes], mode: int) -> None:
+    for path, data in files.items():
+        info = tarfile.TarInfo(path.lstrip("/"))
+        info.size, info.mode = len(data), mode
+        tar.addfile(info, io.BytesIO(data))
+
+
 def _builds_dotnet(folder: Path) -> bool:
     """bin กับ obj ที่อยู่ข้างไฟล์ .csproj คือของที่ build บนเครื่องเรา เอาเข้าไปแล้วจะพัง"""
     return any(folder.parent.glob("*.*proj"))
@@ -146,15 +163,16 @@ def remove_all(label: str) -> None:
         ["docker", "ps", "--all", "--quiet", "--filter", f"label={label}"], capture_output=True
     )
     if ids := found.stdout.decode().split():
-        subprocess.run(["docker", "rm", "--force", *ids], capture_output=True)
+        subprocess.run(["docker", "rm", "--force", "--volumes", *ids], capture_output=True)
 
 
-def ensure_image(kind: str = "python") -> str:
+def ensure_image(kind: str = "python", tag: str = "") -> str:
     """build image ของเราเองจาก images/<kind>.Dockerfile ถ้ายังไม่มี แล้วคืนชื่อ"""
     recipe = (IMAGES / f"{kind}.Dockerfile").read_bytes()
-    name = f"yok-{kind}:{hashlib.sha256(recipe).hexdigest()[:12]}"
+    name = f"yok-{kind}:{f'{tag}-' if tag else ''}{hashlib.sha256(recipe).hexdigest()[:12]}"
     if not has_image(name):
-        _show(["docker", "build", "--tag", name, "-"], recipe)
+        options = ["--build-arg", f"TAG={tag}"] if tag else []
+        _show(["docker", "build", "--tag", name, *options, "-"], recipe)
     return name
 
 
@@ -181,6 +199,22 @@ def _show(command: list[str], stdin: bytes | None = None) -> None:
         raise SandboxError(f"เตรียม image ไม่สำเร็จ: {' '.join(command)}")
 
 
+def open_gate(image: str, allowed: Sequence[str], label: str) -> str:
+    """เปิดคอนเทนเนอร์ที่ต่อเน็ตแทนให้เฉพาะที่อยู่ใน allowed คืนรหัสไว้ให้ Sandbox มาต่อท่อ"""
+    options = ["--label", label, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    options += ["--user", "root", "--volume", gate.FOLDER, "--entrypoint", "timeout"]
+    serve = ["python3", "-c", _gate_code(), "out", *allowed]
+    return (
+        _docker("run", "--detach", "--rm", "--init", *options, image, LIFETIME, *serve)
+        .decode()
+        .strip()
+    )
+
+
+def _gate_code() -> str:
+    return Path(gate.__file__).read_text(encoding="utf-8")
+
+
 class Sandbox:
     """คอนเทนเนอร์หนึ่งตัวที่มีสำเนาของ repo อยู่ที่ /work และใส่ patches ไว้ให้แล้ว"""
 
@@ -190,14 +224,18 @@ class Sandbox:
         image: str,
         *,
         patches: Sequence[bytes] = (),
+        extras: Mapping[str, bytes] | None = None,
         label: str = "yok",
         network: bool = False,
+        gate_id: str = "",
         memory: str = "4g",
         timeout: int = 120,
     ) -> None:
         self._files = files
         self._image = image
         self._patches = [patch for patch in patches if patch]
+        self._extras = extras or {}
+        self._gate_id = gate_id
         self._timeout = timeout
         self._id = ""
         self._options = [
@@ -214,15 +252,21 @@ class Sandbox:
             "--env", "GIT_PAGER=cat",
             "--env", "NO_COLOR=1",
         ]  # fmt: skip
+        if gate_id:
+            proxy = f"HTTPS_PROXY=http://127.0.0.1:{gate.PORT}"
+            self._options += ["--volumes-from", f"{gate_id}:ro", "--env", proxy]
 
     def __enter__(self) -> Sandbox:
-        # ถ้าโปรแกรมเราตายกลางทาง sleep จะหมดเวลาเองและคอนเทนเนอร์ถูกลบใน 4 ชั่วโมง
         start = ["run", "--detach", "--rm", "--init", *self._options, "--entrypoint", "sleep"]
-        self._id = _docker(*start, self._image, "14400").decode().strip()
+        self._id = _docker(*start, self._image, LIFETIME).decode().strip()
         try:
+            if self._gate_id:
+                forward = ["python3", "-c", _gate_code(), "in"]
+                _docker("exec", "--detach", "--user", "root", self._id, *forward)
             self._exec("tar", "--no-same-owner", "-xf", "-", stdin=self._files.tar)
+            self.put(self._extras)
             names = "\0".join(self._files.names).encode(errors="surrogateescape")
-            self._exec("bash", "-c", SETUP, "yok", str(len(self._files.names)), stdin=names)
+            self._exec("bash", "-c", SETUP, stdin=names)
             for patch in self._patches:
                 self.apply(patch)
             if self._patches:
@@ -234,6 +278,10 @@ class Sandbox:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def unplug(self) -> None:
+        """ตัดเน็ตของคอนเทนเนอร์ที่เปิดมาแบบมีเน็ต"""
+        _docker("network", "disconnect", "bridge", self._id)
 
     def close(self) -> None:
         if self._id:
@@ -282,6 +330,20 @@ class Sandbox:
 
     def apply(self, patch: bytes) -> None:
         self._exec("git", "apply", "--index", "--whitespace=nowarn", "-", stdin=patch)
+
+    def put(self, files: Mapping[str, bytes]) -> None:
+        """วางไฟล์ตามที่อยู่เต็มในชื่อของ root โมเดลอ่านและรันได้ แต่แก้ไม่ได้"""
+        if not files:
+            return
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            _add(tar, files, 0o755)
+        # umask ของแต่ละเครื่องไม่เหมือนกัน ถ้าไม่กำหนดเอง โฟลเดอร์ที่สร้างใหม่อาจเปิดให้ใครเขียนก็ได้
+        unpack = ["bash", "-c", "umask 022 && tar --no-same-owner -C / -xf -"]
+        _docker("exec", "-i", "--user", "root", self._id, *unpack, stdin=buffer.getvalue())
+
+    def read(self, path: str) -> bytes:
+        return self._exec("cat", path)
 
     def save(self, name: str) -> None:
         """เก็บเครื่องที่ลงของเสร็จแล้วเป็น image ใหม่ โดยไม่มีไฟล์ของ repo ติดไปด้วย"""

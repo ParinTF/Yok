@@ -9,12 +9,13 @@ import time
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 from rich.text import Text
 
-from . import demo, github, models, session, web
-from .agents import Proof
+from . import bugs, demo, demo_upgrade, github, models, session, upgrade, web
+from .agents import ModelFor, Proof
 from .sandbox import SandboxError
 from .view import View
 
@@ -39,31 +40,29 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _demo(args: argparse.Namespace, console: Console) -> int:
-    if not demo.REPO.is_dir():
-        raise session.JobError(f"ไม่พบ repo ตัวอย่างที่ {demo.REPO}")
+    source = demo_upgrade.REPO if args.what == "upgrade" else demo.REPO
+    if not source.is_dir():
+        raise session.JobError(f"ไม่พบ repo ตัวอย่างที่ {source}")
     console.print(f"{demo.NOTE}\n")
     # ทำกับสำเนา ต่อให้สั่ง apply ไปแล้วก็เล่นเดโมใหม่ได้
-    repo = args.out.resolve() / "demo-shop"
-    shutil.copytree(demo.REPO, repo, dirs_exist_ok=True)
-    (repo / "tests" / "test_ten_pieces.py").unlink(missing_ok=True)
-    (repo / "tests" / "test_review_1_1.py").unlink(missing_ok=True)
-    job = session.Job(
-        repo=repo,
-        bug=demo.BUG,
-        protect=("tests",),
-        racers=BEAST,
-        critic_rounds=CRITIC_ROUNDS,
-        out=args.out,
-        note=demo.NOTE,
-    )
+    repo = args.out.resolve() / f"demo-{source.name}"
+    shutil.rmtree(repo, ignore_errors=True)
+    shutil.copytree(source, repo, ignore=shutil.ignore_patterns("bin", "obj", "__pycache__"))
+    effort = {"racers": BEAST, "critic_rounds": CRITIC_ROUNDS, "note": demo.NOTE, "out": args.out}
     view = View(console, args.verbose)
+
+    if args.what == "upgrade":
+        move = upgrade.UpgradeJob(repo=repo, **effort)
+        cast = demo.cast(demo_upgrade.SCRIPT)
+        return _run(move, lambda: upgrade.run(move, cast, view), view, args.web)
 
     def approve(proof: Proof) -> str:
         view.show_proof(proof)
         console.print("\nเดโมตอบให้ว่าใช่")
         return ""
 
-    return _run(job, demo.cast(), approve, view, args.web)
+    job = bugs.BugJob(repo=repo, bug=demo.BUG, protect=("tests",), **effort)
+    return _run(job, lambda: bugs.run(job, demo.cast(), approve, view), view, args.web)
 
 
 def _fix(args: argparse.Namespace, console: Console) -> int:
@@ -72,21 +71,41 @@ def _fix(args: argparse.Namespace, console: Console) -> int:
         raise session.JobError(f"ไม่พบโฟลเดอร์ {repo}")
     view = View(console, args.verbose)
     job = _job(args, repo, args.bug)
-    return _run(job, _model_for(args), _approver(args, view), view, args.web)
+    model_for, approve = _model_for(args), _approver(args, view)
+    return _run(job, lambda: bugs.run(job, model_for, approve, view), view, args.web)
 
 
-def _run(
-    job: session.Job,
-    model_for: session.ModelFor,
-    approve: session.Approve,
-    view: View,
-    show_web: bool,
-) -> int:
+def _upgrade(args: argparse.Namespace, console: Console) -> int:
+    repo = args.repo.resolve()
+    if not repo.is_dir():
+        raise session.JobError(f"ไม่พบโฟลเดอร์ {repo}")
+    view = View(console, args.verbose)
+    job = upgrade.UpgradeJob(
+        repo=repo,
+        project=args.project,
+        visits=tuple(args.visit),
+        env=tuple(_pair(setting) for setting in args.env),
+        allowed=tuple(f"{host}:443" for host in args.allow),
+        setup=args.setup,
+        **_effort(args),
+    )
+    model_for = _model_for(args)
+    return _run(job, lambda: upgrade.run(job, model_for, view), view, args.web)
+
+
+def _pair(setting: str) -> tuple[str, str]:
+    name, equals, value = setting.partition("=")
+    if not equals:
+        raise session.JobError(f"เขียน --env แบบ ชื่อ=ค่า ที่ใส่มาคือ {setting}")
+    return name, value
+
+
+def _run(job: session.Job, work: Callable[[], session.Result], view: View, show_web: bool) -> int:
     server = web.start(job.out) if show_web else None
     if server:
         view.console.print(Text(f"ดูสดที่ {server.url}", "dim"))
         webbrowser.open(server.url)
-    result = session.run(job, model_for, approve, view)
+    result = work()
     view.finish(result)
     if result.winner:
         view.console.print("อ่านที่แก้แล้วโอเค สั่ง yok apply เพื่อใส่ในไฟล์จริง")
@@ -146,12 +165,12 @@ def _watch(args: argparse.Namespace, console: Console) -> int:
 
 
 def _handle_issue(
-    args: argparse.Namespace, view: View, repo: str, number: int, approve: session.Approve
+    args: argparse.Namespace, view: View, repo: str, number: int, approve: bugs.Approve
 ) -> str:
     issue = github.read(repo, number)
     view.console.print(f"\n#{issue.number} {issue.title}")
     with github.checkout(repo) as folder:
-        result = session.run(_job(args, folder, issue.text), _model_for(args), approve, view)
+        result = bugs.run(_job(args, folder, issue.text), _model_for(args), approve, view)
         view.finish(result)
         if not result.winner:
             return ""
@@ -160,27 +179,34 @@ def _handle_issue(
     return url
 
 
-def _job(args: argparse.Namespace, repo: Path, bug: str) -> session.Job:
+def _job(args: argparse.Namespace, repo: Path, bug: str) -> bugs.BugJob:
     protect = args.protect
     if protect is None:
         protect = [name for name in ("tests", "test") if (repo / name).is_dir()]
-    return session.Job(
+    return bugs.BugJob(
         repo=repo,
         bug=bug,
         test=args.test,
         protect=tuple(protect),
-        racers=args.racers or (BEAST if args.beast else 1),
-        critic_rounds=CRITIC_ROUNDS if args.critic or args.beast else 0,
         image=args.image,
         setup=args.setup,
         network=args.network,
-        max_steps=args.max_steps,
-        token_budget=args.token_budget,
-        out=args.out,
+        **_effort(args),
     )
 
 
-def _model_for(args: argparse.Namespace) -> session.ModelFor:
+def _effort(args: argparse.Namespace) -> dict[str, Any]:
+    """ตัวเลือกที่ทุกงานมีเหมือนกัน"""
+    return {
+        "racers": args.racers or (BEAST if args.beast else 1),
+        "critic_rounds": CRITIC_ROUNDS if args.critic or args.beast else 0,
+        "max_steps": args.max_steps,
+        "token_budget": args.token_budget,
+        "out": args.out,
+    }
+
+
+def _model_for(args: argparse.Namespace) -> ModelFor:
     """แจกโมเดลตามลำดับ ถ้าใส่หลายตัว ตัวจับผิดจะได้คนละโมเดลกับคนแก้ที่มันตรวจ"""
     names = args.model or [models.DEFAULT_MODEL]
     models.load(names[0], args.base_url)  # ถ้ายังไม่ได้ตั้งคีย์ จะได้รู้ก่อนเปิดคอนเทนเนอร์
@@ -224,7 +250,7 @@ def _wait() -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="yok", description="บอกบั๊กเป็นภาษาคน แล้วให้ AI แก้จนพิสูจน์ได้ว่าหาย"
+        prog="yok", description="ให้ AI แก้บั๊กหรืออัปเกรด .NET โดยพิสูจน์ได้ว่าถูก"
     )
     commands = parser.add_subparsers(required=True, metavar="คำสั่ง")
 
@@ -234,32 +260,41 @@ def _parser() -> argparse.ArgumentParser:
     look = argparse.ArgumentParser(add_help=False)
     look.add_argument("-v", "--verbose", action="store_true", help="พิมพ์ทุกคำสั่งกับผลลัพธ์")
 
-    work = argparse.ArgumentParser(add_help=False)
-    work.add_argument("--test", default="", help="คำสั่งรันเทสต์ทั้งหมด ไม่ใส่ก็ได้ AI จะหาเอง")
-    work.add_argument("--racers", type=int, default=0, help="ส่งกี่ตัวแข่งกันแก้")
-    work.add_argument("--critic", action="store_true", help="ให้ AI อีกตัวคอยจับผิด")
-    work.add_argument("--beast", action="store_true", help="เปิดทุกอย่าง: 3 ตัวแข่งกัน และมีตัวจับผิด")
-    work.add_argument(
+    team = argparse.ArgumentParser(add_help=False)
+    team.add_argument("--racers", type=int, default=0, help="ส่งกี่ตัวแข่งกันแก้")
+    team.add_argument("--critic", action="store_true", help="ให้ AI อีกตัวคอยจับผิด")
+    team.add_argument("--beast", action="store_true", help="เปิดทุกอย่าง: 3 ตัวแข่งกัน และมีตัวจับผิด")
+    team.add_argument(
         "--model", action="append", help=f"ชื่อโมเดล ใส่ซ้ำได้หลายตัว ปกติคือ {models.DEFAULT_MODEL}"
     )
-    work.add_argument("--base-url", help="ที่อยู่เซิร์ฟเวอร์แบบ OpenAI เช่น llama.cpp")
-    work.add_argument(
-        "--protect", nargs="*", metavar="PATH", help="ที่ที่ห้ามคนแก้แตะ ปกติคือ tests กับ test"
-    )
-    work.add_argument(
+    team.add_argument("--base-url", help="ที่อยู่เซิร์ฟเวอร์แบบ OpenAI เช่น llama.cpp")
+    team.add_argument(
         "--setup", metavar="CMD", help='คำสั่งลงของที่ repo ต้องใช้ ปกติดูให้เอง ใส่ "" ถ้าไม่ต้องลง'
     )
-    work.add_argument("--image", help="Docker image ที่ใช้ ต้องมี bash, git และ tar")
-    work.add_argument("--network", action="store_true", help="ให้คอนเทนเนอร์ต่อเน็ตได้")
-    work.add_argument("--max-steps", type=int, default=30, help="จำนวนรอบสูงสุดของแต่ละตัว")
-    work.add_argument(
+    team.add_argument("--max-steps", type=int, default=30, help="จำนวนรอบสูงสุดของแต่ละตัว")
+    team.add_argument(
         "--token-budget",
         type=int,
         default=0,
         help=f"เพดาน token ของทั้งงาน ปกติคือ {session.TOKENS_PER_RACER:,} ต่อตัวที่แข่ง",
     )
 
+    work = argparse.ArgumentParser(add_help=False, parents=[team])
+    work.add_argument("--test", default="", help="คำสั่งรันเทสต์ทั้งหมด ไม่ใส่ก็ได้ AI จะหาเอง")
+    work.add_argument(
+        "--protect", nargs="*", metavar="PATH", help="ที่ที่ห้ามคนแก้แตะ ปกติคือ tests กับ test"
+    )
+    work.add_argument("--image", help="Docker image ที่ใช้ ต้องมี bash, git และ tar")
+    work.add_argument("--network", action="store_true", help="ให้คอนเทนเนอร์ต่อเน็ตได้")
+
     show = commands.add_parser("demo", parents=[out, look], help="ดูการทำงาน ไม่ต้องมี API key")
+    show.add_argument(
+        "what",
+        nargs="?",
+        choices=["bug", "upgrade"],
+        default="bug",
+        help="bug คือแก้บั๊ก upgrade คือย้ายเว็บ .NET Core 3.1 เป็น .NET 10",
+    )
     show.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
     show.set_defaults(action=_demo)
 
@@ -269,6 +304,37 @@ def _parser() -> argparse.ArgumentParser:
     fix.add_argument("--yes", action="store_true", help="ไม่ต้องถามก่อนใช้เทสต์ที่ AI เขียน")
     fix.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
     fix.set_defaults(action=_fix)
+
+    lift = commands.add_parser(
+        "upgrade",
+        parents=[out, look, team],
+        help="ย้ายเว็บ .NET รุ่นเก่าเป็น .NET 10 โดยทุกหน้าต้องเหมือนเดิม",
+    )
+    lift.add_argument("repo", type=Path, help="โฟลเดอร์ของ repo")
+    lift.add_argument("--project", default="", help="ไฟล์ .csproj ของเว็บ ใส่เมื่อมีหลายเว็บ")
+    lift.add_argument(
+        "--visit",
+        action="append",
+        default=[],
+        metavar="REQUEST",
+        help="คำขอที่อยากให้เทียบเพิ่ม เช่น /api/orders/1 หรือ 'FORM /login User=a&Password=b' ใส่ซ้ำได้",
+    )
+    lift.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="ค่าที่ต้องตั้งตอนเปิดเว็บ AI อ่านได้ อย่าใส่รหัสจริง",
+    )
+    lift.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help="ที่โหลด package อื่นนอกจาก NuGet ที่ AI ต้องไปถึง",
+    )
+    lift.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
+    lift.set_defaults(action=_upgrade)
 
     use = commands.add_parser("apply", parents=[out], help="เอาสิ่งที่แก้ไปใส่ใน repo จริง")
     use.add_argument("run", type=Path, nargs="?", help="โฟลเดอร์ผลงาน ไม่ใส่คืออันล่าสุด")

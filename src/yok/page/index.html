@@ -52,6 +52,7 @@
       dl,
       dd,
       ol,
+      ul,
       pre {
         margin: 0;
         padding: 0;
@@ -344,13 +345,20 @@
       .evidence p {
         margin-top: 0.15rem;
       }
+      .evidence .good {
+        color: var(--green);
+        font-weight: 600;
+      }
+      .evidence .bad {
+        color: var(--red);
+      }
 
       pre {
         margin-top: 0.5rem;
         padding: 0.6rem 0.75rem;
         overflow-x: auto;
         background: #e5eee4;
-        font: 0.875rem/1.6 var(--code);
+        font: 0.85rem/1.6 var(--code);
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
@@ -427,6 +435,93 @@
       }
       .steps strong {
         font-weight: 600;
+      }
+
+      /* ใบตรวจ: ช่องว่างคือยังไม่ได้ตรวจ ติ๊กด้วยปากกาเมื่อรุ่นใหม่ตอบเหมือนเดิม */
+      .checks {
+        list-style: none;
+        margin-top: 0.5rem;
+        border-top: 1px solid var(--rule);
+      }
+      .checks > li {
+        position: relative;
+        padding: 0.4rem 0 0.4rem 2rem;
+        border-bottom: 1px solid var(--rule);
+        line-height: 1.45;
+      }
+      .checks code {
+        font: 0.875rem/1.5 var(--code);
+        overflow-wrap: anywhere;
+      }
+      .checks details,
+      .checks pre {
+        margin-top: 0.15rem;
+      }
+      .checks .from {
+        color: var(--soft);
+        font-size: 0.94rem;
+      }
+      .box {
+        position: absolute;
+        left: 0.1rem;
+        top: 0.6rem;
+        width: 1.05rem;
+        height: 1.05rem;
+        border: 1.5px solid var(--soft);
+        border-radius: 2px;
+      }
+      .box::before,
+      .box::after {
+        content: "";
+        position: absolute;
+        background: var(--red);
+        border-radius: 1px;
+      }
+      .box.same::before {
+        left: 0.36rem;
+        top: -0.3rem;
+        width: 0.5rem;
+        height: 1rem;
+        background: none;
+        border: solid var(--pen);
+        border-width: 0 0.17rem 0.17rem 0;
+        border-radius: 0 0 2px 0;
+        rotate: 38deg;
+      }
+      .box.changed::before,
+      .box.changed::after {
+        left: -0.12rem;
+        top: 0.36rem;
+        width: 1.15rem;
+        height: 0.17rem;
+        rotate: 48deg;
+      }
+      .box.changed::after {
+        rotate: -42deg;
+      }
+      .box.asked::before {
+        content: "?";
+        inset: -0.42rem 0 0;
+        background: none;
+        color: var(--red);
+        font-weight: 600;
+        text-align: center;
+      }
+      del,
+      ins {
+        padding: 0 0.25rem;
+        font: 0.875rem/1.5 var(--code);
+        text-decoration: none;
+        overflow-wrap: anywhere;
+      }
+      del {
+        background: #f6d3d6;
+        color: #8a1420;
+        text-decoration: line-through;
+      }
+      ins {
+        background: #cbe5cd;
+        color: #0f4a28;
       }
 
       .empty {
@@ -512,7 +607,7 @@
   <body>
     <main class="sheet">
       <header class="top">
-        <h1>ใบสั่งซ่อม</h1>
+        <h1 id="title">ใบสั่งซ่อม</h1>
         <time id="date"></time>
         <select id="runs" aria-label="เลือกงาน" hidden></select>
       </header>
@@ -570,6 +665,28 @@
         return node;
       }
 
+      const KINDS = {
+        bug: {
+          title: "ใบสั่งซ่อม",
+          task: "อาการ",
+          summary: "สาเหตุ",
+          done: "ซ่อมแล้ว",
+          first: "คนเขียนเทสต์",
+          waiting: "รอเทสต์ก่อน",
+          passed: "เทสต์ผ่านในสำเนาสะอาด",
+        },
+        upgrade: {
+          title: "ใบสั่งยกเครื่อง",
+          task: "งาน",
+          summary: "สรุป",
+          done: "ยกเครื่องแล้ว",
+          first: "เว็บเดิม",
+          waiting: "รอจดของเดิมก่อน",
+          passed: "ทุกคำขอผ่านในสำเนาสะอาด",
+        },
+      };
+      const words = () => KINDS[events[0].kind] ?? KINDS.bug;
+
       const last = () => events[events.length - 1];
       const over = () => ["finish", "error"].includes(last()?.event) || silent();
       // ถ้ากำลังรอคนยืนยันเทสต์อยู่ เงียบนานแค่ไหนก็ไม่ถือว่าหยุด
@@ -589,7 +706,7 @@
           return state.lanes.get(number);
         };
         // จองเลนให้ครบทุกตัวตั้งแต่แรก หน้าจะได้ไม่ขยับตอนตัวใหม่เริ่มทำ
-        if (events.some((event) => event.actor === "tester")) lane(0);
+        if (events.some((event) => ["tester", "past"].includes(event.actor))) lane(0);
         for (let number = 1; number <= events[0].racers; number += 1) lane(number);
         for (const event of events) {
           if (event.t > until) break;
@@ -598,8 +715,7 @@
             state[event.event] = event;
             continue;
           }
-          const number = Number(event.actor.split("-")[1] ?? 0);
-          const mine = lane(number);
+          const mine = lane(numberOf(event.actor));
           if (!mine.events.length) mine.clock = event.t;
           const critic = event.actor.startsWith("critic");
           const kind = { reply: "think", command: "run" }[event.event] ?? "check";
@@ -621,17 +737,23 @@
 
       function nameOf(actor) {
         const [role, number] = actor.split("-");
-        return { tester: "คนเขียนเทสต์", fixer: `ตัวที่ ${number}`, critic: "ตัวจับผิด" }[role];
+        return { fixer: `ตัวที่ ${number}`, critic: "ตัวจับผิด" }[role] ?? words().first;
       }
 
       function statusOf(lane, state) {
         const event = lane.events[lane.events.length - 1];
-        if (!event) return { text: lane.number ? "รอเทสต์ก่อน" : "กำลังเริ่ม", tone: "" };
+        if (!event) return { text: lane.number ? words().waiting : "กำลังเริ่ม", tone: "" };
         if (lane.end) {
           if (!lane.end.solved) return { text: "ไม่ผ่าน", tone: "bad" };
           const won = state.finish?.winner === lane.end.actor;
-          return { text: `${won ? "ชนะ " : ""}แก้ ${lane.end.lines} บรรทัด`, tone: won ? "good" : "" };
+          const missed = missedBy(lane, state).length;
+          return {
+            text: `${won ? "ชนะ " : ""}แก้ ${lane.end.lines} บรรทัด${missed ? ` พลาด ${missed} เรื่อง` : ""}`,
+            tone: won ? "good" : missed ? "bad" : "",
+          };
         }
+        if (event.event === "visiting") return { text: "กำลังเดินดูทุกหน้า", tone: "", kind: "run" };
+        if (event.event === "pages") return { text: `จดคำตอบไว้ ${event.pages.length} คำขอ`, tone: "" };
         if (lane.number === 0 && event.event === "verify" && event.ok)
           return { text: "เทสต์พร้อมแล้ว", tone: "" };
         if (state.finish || state.error) return { text: "หยุด", tone: "" };
@@ -647,6 +769,78 @@
             : { text: "กำลังตรวจ", tone: "", kind: "check" };
         }
         return { text: "กำลังคิด", tone: "", kind: "think" };
+      }
+
+      // เรื่องที่ตัวจับผิดของตัวอื่นเจอ แล้วตัวนี้ไม่ผ่านตอนสอบซ้ำ
+      const missedBy = (lane, state) => state.finish?.missed?.[`fixer-${lane.number}`] ?? [];
+
+      /* ---- ผลเทียบกับเว็บเดิม อ่านจากข้อความที่คำสั่ง pages พิมพ์ ---- */
+
+      const REQUEST = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|FORM) \//;
+
+      function comparison(text) {
+        const head = text.match(/^(\d+) of (\d+) requests get the same answer/m);
+        if (!head) {
+          const broken = text.match(/^(dotnet publish .* failed|The site (?:stopped|opened)[^\n]*):\n(.*)/m);
+          if (!broken) return null;
+          const title = broken[1].startsWith("dotnet") ? "build ไม่ผ่าน" : "build ผ่าน แต่เว็บเปิดไม่ขึ้น";
+          return { title, why: broken[2].replace("Unhandled exception. ", ""), different: new Map() };
+        }
+        const different = new Map();
+        let diff = [];
+        for (const line of text.slice(head.index).split("\n").slice(1)) {
+          if (REQUEST.test(line)) {
+            if (diff.length) diff = [];
+            different.set(line, diff); // คำขอที่ต่างแบบเดียวกันใช้รายการเดียวกัน
+          } else if (line && different.size) diff.push(line);
+        }
+        return { title: `เหมือนเดิม ${head[1]} จาก ${head[2]} คำขอ`, same: head[1] === head[2], different };
+      }
+
+      /* ผลล่าสุดของเลนนี้ ไม่ว่าจะลองเองหรือเราตรวจให้ */
+      function latest(lane) {
+        for (let index = lane.events.length - 1; index >= 0; index -= 1) {
+          const event = lane.events[index];
+          const objection = event.event === "verify" && lane.events[index - 1]?.event === "caught";
+          if (!event.actor.startsWith("fixer") || objection || typeof event.output !== "string") continue;
+          const found = ["command", "verify", "passed"].includes(event.event) && comparison(event.output);
+          if (found) return found;
+        }
+        return null;
+      }
+
+      /* บอกสั้นๆ ว่าอะไรเปลี่ยนเป็นอะไร ถ้าบรรทัดเดิมกับใหม่ต่างกันแค่ไม่กี่คำ */
+      function gist(diff) {
+        if (/^\+(5\d\d|0)$/.test(diff[0]))
+          return el("span", { className: "bad" }, `พัง: ${diff[1] ?? diff[0]}`);
+        const word = /[^\s"'<>=&;,()]+/g;
+        const lines = (sign) =>
+          diff.filter((line) => line[0] === sign).map((line) => line.slice(1).match(word) ?? []);
+        const [gone, come] = [lines("-"), lines("+")];
+        if (!gone.length || gone.length !== come.length || gone[0].length !== come[0].length) return null;
+        const pairs = gone[0].map((old, index) => [old, come[0][index]]).filter(([old, now]) => old !== now);
+        if (pairs.length !== 1 || pairs[0].some((text) => text.length > 60)) return null;
+        return [el("del", {}, pairs[0][0]), " ", el("ins", {}, pairs[0][1])];
+      }
+
+      const changes = (diff) =>
+        el(
+          "pre",
+          {},
+          diff.map((line) => el("span", { className: { "+": "add", "-": "cut" }[line[0]] ?? "" }, line)),
+        );
+
+      function wording(request) {
+        const [, verb, path, body] = request.match(/^(\S+) (\S+) ?([\s\S]*)$/);
+        const action = { GET: "เปิด", FORM: "ส่งฟอร์มใน" }[verb] ?? verb;
+        let shown = path;
+        try {
+          shown = decodeURI(path);
+        } catch {
+          // ที่อยู่ที่แปลงกลับไม่ได้ แสดงตามเดิม
+        }
+        const filled = verb === "FORM" && !body ? " แบบไม่กรอก" : "";
+        return [`${action} `, el("code", {}, shown), filled, body && [" ", el("code", {}, body)]];
       }
 
       /* ---- วาด ---- */
@@ -667,12 +861,15 @@
         if (signature === drawn) return;
         drawn = signature;
         drawForm(state);
-        drawEvidence(state);
+        drawEvidence(state, state.lanes.get(shown));
         drawSteps(state.lanes.get(shown), state);
       }
 
+      const numberOf = (actor) => Number(actor.split("-")[1] ?? 0);
+      const disputesOf = (lane) => (lane?.events ?? []).filter((event) => event.event === "dispute");
+
       function favourite(state) {
-        if (state.finish?.winner) return Number(state.finish.winner.split("-")[1]);
+        if (state.finish?.winner) return numberOf(state.finish.winner);
         const started = [...state.lanes.values()].filter((lane) => lane.events.length);
         const racing = started.map((lane) => lane.number).filter((number) => number > 0);
         return racing.length ? Math.min(...racing) : 0;
@@ -683,9 +880,13 @@
         const proof = proofOf(state);
         const when = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short" });
         $("date").textContent = when.format(new Date(start.started));
-        document.title = `${start.bug.split("\n")[0]} | ใบสั่งซ่อม`;
+        const { title, task, summary, done } = words();
+        $("title").textContent = title;
+        document.title = `${start.bug.split("\n")[0]} | ${title}`;
+        const past = state.lanes.get(0)?.events.find((event) => event.event === "pages");
+        const disputes = disputesOf(finish?.winner && state.lanes.get(numberOf(finish.winner)));
         let stamp = null;
-        if (finish) stamp = finish.solved ? ["ซ่อมแล้ว", "good"] : ["ยังไม่ผ่าน", "bad"];
+        if (finish) stamp = finish.solved ? [done, "good"] : ["ยังไม่ผ่าน", "bad"];
         else if (error || (at === null && silent())) stamp = ["หยุดกลางทาง", "bad"];
         const key = stamp ? `${id}/${stamp[0]}` : "";
         const fresh = key && key !== stamped ? " fresh" : "";
@@ -694,9 +895,15 @@
           el("div", {}, el("dt", {}, label), el("dd", { className: kind ?? "" }, value));
         $("form").replaceChildren(
           ...[
-            row("อาการ", start.bug, "bug"),
+            row(task, start.bug.replace(/(\.NET|Core) /g, "$1\u00a0"), "bug"),
             start.note && row("หมายเหตุ", start.note),
-            row("ซ่อมที่", start.repo),
+            row("repo", start.repo),
+            past &&
+              row(
+                "เทียบกับ",
+                `คำตอบของเว็บเดิมที่รันบน ${past.version} จำนวน ${past.pages.length} คำขอ` +
+                  (past.tests.length ? ` และเทสต์เดิม ${past.tests.join(", ")}` : ""),
+              ),
             proof && row("พิสูจน์ด้วย", proof.note),
             suite &&
               row(
@@ -704,7 +911,13 @@
                 suite.ok ? "ผ่านอยู่ก่อนแล้ว และต้องผ่านหลังแก้ด้วย" : "ล้มอยู่ก่อนแล้ว เลยใช้เช็กไม่ได้ว่าส่วนอื่นพังไหม",
                 suite.ok ? "" : "warn",
               ),
-            finish?.summary && row("สาเหตุ", finish.summary),
+            finish?.summary && row(summary, finish.summary),
+            disputes.length > 0 &&
+              row(
+                "รอคนตัดสิน",
+                disputes.map((event) => el("p", {}, `${event.commands.length} เรื่อง: ${event.answer}`)),
+                "warn",
+              ),
             error && row("หยุดเพราะ", error.message),
           ].filter(Boolean),
         );
@@ -737,7 +950,7 @@
           );
           const caught = lane.events.filter((event) => event.event === "caught").length;
           const extra = lane.end && caught ? ` โดนจับผิด ${caught} ครั้ง` : "";
-          const title = lane.number ? `ตัวที่ ${lane.number}` : "คนเขียนเทสต์";
+          const title = lane.number ? `ตัวที่ ${lane.number}` : words().first;
           const node = el(
             "button",
             { type: "button", className: `lane copy-${lane.number ? ((lane.number - 1) % 3) + 1 : 0}` },
@@ -759,9 +972,95 @@
           ?.events.filter((event) => event.event === "proof")
           .pop();
 
-      function drawEvidence(state) {
-        const parts = [];
-        const winner = state.finish?.winner && state.lanes.get(Number(state.finish.winner.split("-")[1]));
+      /* ใบตรวจของเลนที่ดูอยู่ ณ เวลานั้น */
+      function checklist(lane, state) {
+        const past = state.lanes.get(0)?.events.find((event) => event.event === "pages");
+        if (!past) return null;
+        const result = latest(lane);
+        const settled = new Set(disputesOf(lane).flatMap((event) => event.commands));
+        const own = lane.events
+          .filter((event) => event.event === "caught")
+          .flatMap((e) => e.command.split("\n"));
+        const open = [...(result?.different.keys() ?? [])].filter((request) => !settled.has(request));
+        const waiting = settled.size && !open.length ? ` อีก ${result.different.size} รอคนตัดสิน` : "";
+        const mark = (request) => {
+          if (!result?.title.startsWith("เหมือนเดิม")) return "";
+          if (!result.different.has(request)) return "same";
+          return settled.has(request) ? "asked" : "changed";
+        };
+        const item = (request, from) => {
+          const state = mark(request);
+          const diff = result?.different.get(request);
+          return el(
+            "li",
+            {},
+            el("span", { className: `box ${state}`, role: "img", ariaLabel: LABELS[state] }),
+            wording(request),
+            from && el("span", { className: "from" }, ` ${from}`),
+            state !== "same" &&
+              diff &&
+              fold(`diff/${lane.number}/${request}`, gist(diff) ?? "ดูที่ต่าง", changes(diff)),
+          );
+        };
+        const pages = past.pages.filter((page) => !page.asset);
+        const assets = past.pages.filter((page) => page.asset).map((page) => page.request);
+        const wrong = assets.filter((request) => mark(request) !== mark(assets[0]));
+        const [near, far] = [pages.slice(0, 14), pages.slice(14)];
+        const list = (requests) => requests.map((page) => item(page.request));
+        const quiet = far.filter((page) => ["same", ""].includes(mark(page.request)));
+        const loud = far.filter((page) => !quiet.includes(page));
+        return el(
+          "div",
+          {},
+          el("h2", {}, lane.number ? `ใบตรวจของตัวที่ ${lane.number}` : "คำขอที่จดไว้จากเว็บเดิม"),
+          result &&
+            el("p", { className: result.same ? "good" : waiting ? "" : "bad" }, result.title + waiting),
+          result?.why && el("pre", {}, result.why),
+          el(
+            "ul",
+            { className: "checks" },
+            list(near),
+            list(loud),
+            wrong.map((request) => item(request)),
+            own.map((request) => item(request, "ตัวจับผิดเพิ่ม")),
+            missedBy(lane, state).map((note) =>
+              el(
+                "li",
+                {},
+                el("span", { className: "box changed", role: "img", ariaLabel: LABELS.changed }),
+                note,
+              ),
+            ),
+            assets.length > wrong.length &&
+              el(
+                "li",
+                {},
+                el("span", {
+                  className: `box ${mark(assets[0])}`,
+                  role: "img",
+                  ariaLabel: LABELS[mark(assets[0])],
+                }),
+                `รูป สไตล์ และสคริปต์อีก ${assets.length - wrong.length} ไฟล์`,
+              ),
+            quiet.length > 0 &&
+              el(
+                "li",
+                {},
+                el("span", { className: `box ${mark(quiet[0].request)}` }),
+                fold(
+                  `rest/${lane.number}`,
+                  `อีก ${quiet.length} คำขอ`,
+                  el("ul", { className: "checks" }, list(quiet)),
+                ),
+              ),
+          ),
+        );
+      }
+      const LABELS = { "": "ยังไม่ได้ตรวจ", same: "เหมือนเดิม", changed: "ต่างจากเดิม", asked: "รอคนตัดสิน" };
+
+      function drawEvidence(state, lane) {
+        const parts = [checklist(lane, state)].filter(Boolean);
+        const winner = state.finish?.winner && state.lanes.get(numberOf(state.finish.winner));
         if (winner) parts.push(el("div", {}, el("h2", {}, "สิ่งที่แก้"), diff(winner.end.patch)));
         const proof = proofOf(state);
         if (proof) {
@@ -786,7 +1085,9 @@
               el("h2", {}, "ที่ตัวจับผิดเจอ"),
               caught.map((event) => [
                 el("p", {}, `${nameOf(event.actor)}: ${event.note}`),
-                fold(`caught/${event.actor}/${event.t}`, "เทสต์ที่ใช้จับ", diff(event.patch, true)),
+                event.patch
+                  ? fold(`caught/${event.actor}/${event.t}`, "เทสต์ที่ใช้จับ", diff(event.patch, true))
+                  : fold(`caught/${event.actor}/${event.t}`, "ที่ต่างจากเดิม", outcome(event.output)),
               ]),
             ),
           );
@@ -799,7 +1100,7 @@
 
       function drawSteps(lane, state) {
         if (!lane.events.length) {
-          const title = lane.number ? `ตัวที่ ${lane.number}` : "คนเขียนเทสต์";
+          const title = lane.number ? `ตัวที่ ${lane.number}` : words().first;
           return $("steps").replaceChildren(el("h2", {}, title), el("p", {}, "ยังไม่เริ่ม"));
         }
         const rows = lane.events
@@ -808,8 +1109,8 @@
         const begin = lane.events.find((event) => event.event === "begin");
         $("steps").replaceChildren(
           ...[
-            el("h2", {}, `${nameOf(begin.actor)} ทำอะไรบ้าง`),
-            !state.start.note && el("p", {}, `โมเดล ${begin.model}`),
+            el("h2", {}, begin ? `${nameOf(begin.actor)} ทำอะไรบ้าง` : words().first),
+            begin && !state.start.note && el("p", {}, `โมเดล ${begin.model}`),
             el("ol", { className: "steps" }, rows),
           ].filter(Boolean),
         );
@@ -824,28 +1125,41 @@
         switch (event.event) {
           case "reply": {
             const code = event.text.match(/^(`{3,})(?:bash|sh|shell)[ \t]*\n([\s\S]*?)^\1[ \t]*$/m);
-            const words = prose(code ? event.text.replace(code[0], "") : event.text);
-            if (!words && !code) return null;
+            const said = prose(code ? event.text.replace(code[0], "") : event.text);
+            const tries = [...event.text.matchAll(/^[ \t>*-]*TRY:\s*(\S+ [\s\S]*?)$/gm)].map(
+              (found) => found[1],
+            );
+            if (!said && !code && !tries.length) return null;
             const speaker = critic ? el("strong", {}, "ตัวจับผิด ") : null;
             const result = after?.event === "command" && after.actor === event.actor ? after : null;
             return el(
               "li",
               { className: critic ? "critic" : "" },
               el("time", {}, `${seconds(event.t)} วิ`),
-              el("p", {}, speaker, words),
+              el("p", {}, speaker, said),
               code && el("pre", {}, code[2].trimEnd()),
+              tries.length > 0 &&
+                el(
+                  "pre",
+                  {},
+                  tries.map((request) => el("span", {}, request)),
+                ),
               result &&
-                fold(key, `ผลลัพธ์ (exit ${result.exit_code})`, el("pre", {}, result.output || "(ไม่มีข้อความ)")),
+                fold(
+                  key,
+                  comparison(result.output)?.title ?? `ผลลัพธ์ (exit ${result.exit_code})`,
+                  outcome(result.output || "(ไม่มีข้อความ)"),
+                ),
             );
           }
           case "passed":
-            return line("good", "เทสต์ผ่านในสำเนาสะอาด ส่งต่อให้ตัวจับผิด");
+            return line("good", `${words().passed} ส่งต่อให้ตัวจับผิด`);
           case "caught":
             return line("bad", `โดนจับผิด: ${event.note}`);
           case "cleared":
             return line("good", "ตัวจับผิดหาที่ผิดไม่เจอ");
           case "dispute":
-            return line("bad", `ไม่เห็นด้วยกับตัวจับผิด รอคนตัดสิน: ${event.answer}`);
+            return line("bad", `ไม่แก้ ${event.notes.length} เรื่อง รอคนตัดสิน: ${event.answer}`);
           case "bad_format":
             return line("", "ตอบผิดรูปแบบ เลยขอให้ตอบใหม่");
           case "proof":
@@ -855,13 +1169,19 @@
               event.wish ? "" : "good",
               event.wish ? `คนขอให้แก้: ${event.wish}` : "คนยืนยันแล้วว่าตรงกับบั๊ก",
             );
+          case "visiting":
+            return line("", `เปิดเว็บเดิมบน ${event.version} แล้วเดินดูทุกหน้ากับลองส่งทุกฟอร์ม`);
+          case "pages":
+            return line("good", `จดคำตอบไว้ ${event.pages.length} คำขอ รุ่นใหม่ต้องตอบให้เหมือน`);
           case "verify":
             if (event.ok)
               return critic || state.start.critic || event.actor === "tester"
                 ? null
-                : line("good", "เทสต์ผ่านในสำเนาสะอาด");
+                : line("good", words().passed);
             if (before?.event === "caught" || before?.event === "answer") return null;
-            return line("bad", "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", fold(key, "เหตุผล", el("pre", {}, event.output)));
+            if (event.output.startsWith("Both versions give the same"))
+              return line("critic", "สองรุ่นตอบเหมือนกันหมด ต้องลองอย่างอื่น");
+            return line("bad", "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", fold(key, "เหตุผล", outcome(event.output)));
           case "end":
             return line(
               event.solved ? "good" : "bad",
@@ -874,7 +1194,7 @@
 
       const prose = (text) =>
         text
-          .replace(/^[ \t>*-]*(TEST|SUITE|WHY|DISPUTE):.*$/gm, "")
+          .replace(/^[ \t>*-]*(TEST|SUITE|WHY|DISPUTE|TRY):.*$/gm, "")
           .replace(/^[ \t]*TASK_DONE[ \t]*$/gm, "")
           .replace(/\n{3,}/g, "\n\n")
           .trim();
@@ -885,24 +1205,41 @@
         return node;
       }
 
+      /* ผลของคำสั่ง ถ้าเป็นผลเทียบกับเว็บเดิมให้ลงสีบรรทัดที่หายไปกับที่เพิ่มมา */
+      const outcome = (text) =>
+        comparison(text)?.different.size ? changes(text.split("\n")) : el("pre", {}, text);
+
       /* แสดง patch ให้คนอ่าน ถ้า plain คือเป็นไฟล์ใหม่ทั้งไฟล์ ไม่ต้องมีเครื่องหมายบวกทุกบรรทัด */
       function diff(patch, plain = false) {
         const box = el("pre", {});
+        let block = []; // บรรทัดที่อยู่ติดกัน รอเขียนพร้อมกันเพื่อตัดย่อหน้าส่วนที่เหมือนกันออก
+        const flush = () => {
+          const depths = block.filter(([, text]) => text.trim()).map(([, text]) => text.search(/\S/));
+          const depth = depths.length ? Math.min(...depths) : 0;
+          for (const [sign, text] of block) {
+            const kind = plain ? "" : ({ "+": "add", "-": "cut" }[sign] ?? "");
+            // เว้นวรรคต้นบรรทัดห้ามตัดบรรทัด ไม่งั้นบรรทัดยาวจะเหลือเครื่องหมายบวกอยู่ตัวเดียว
+            const line = text.slice(depth).replace(/^\s+/, (space) => "\u00a0".repeat(space.length));
+            // ตัวกันแยกต้องมีด้วย เพราะเบราว์เซอร์ยอมตัดบรรทัดหลังเครื่องหมายลบ
+            box.append(el("span", { className: kind }, plain ? line : `${sign}\u2060${line}`));
+          }
+          block = [];
+        };
         let begun = false;
         for (const line of patch.trimEnd().split("\n")) {
-          if (/^(diff --git|index |new file|deleted file|old mode|new mode|--- )/.test(line)) continue;
+          if (/^(diff --git|index |new file|deleted file|old mode|new mode|--- |\\)/.test(line)) continue;
           if (line.startsWith("+++ ")) {
+            flush();
             const file = line.slice(4).replace(/^b\//, "");
             box.append(el("span", { className: "file" }, file === "/dev/null" ? "(ลบไฟล์)" : file));
             begun = false;
           } else if (line.startsWith("@@")) {
+            flush();
             if (begun) box.append(el("span", { className: "gap" }));
             begun = true;
-          } else if (!line.startsWith("\\")) {
-            const kind = plain ? "" : ({ "+": "add", "-": "cut" }[line[0]] ?? "");
-            box.append(el("span", { className: kind }, plain ? line.slice(1) : line));
-          }
+          } else block.push([line[0] ?? " ", line.slice(1)]);
         }
+        flush();
         return box;
       }
 

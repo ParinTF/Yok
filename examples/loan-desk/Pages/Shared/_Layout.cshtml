@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="th">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] - โต๊ะยืมของ</title>
+    <link rel="stylesheet" href="~/site.css" asp-append-version="true" />
+</head>
+<body>
+    <nav><a asp-page="/Index">ของทั้งหมด</a> <a asp-page="/Loans">รายการยืม</a></nav>
+    <h1>@ViewData["Title"]</h1>
+    @RenderBody()
+    <footer>วันนี้ @DateTime.Today.ToString("d MMMM yyyy")</footer>
+</body>
+</html>

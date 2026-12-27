@@ -1,37 +1,39 @@
-"""สามบทบาทของ AI: คนเขียนเทสต์ คนแก้ และตัวจับผิด ทุกตัววิ่งบน loop เดียวกัน"""
+"""คนแก้กับตัวจับผิด ใช้เหมือนกันทุกงาน ส่วนกติกาว่าอะไรคือผ่านอยู่ที่ Goal ของแต่ละงาน"""
 
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import prompts
-from .lab import STEP_TIMEOUT, Lab
+from .lab import Lab
 from .loop import DONE, Check, Meter, Model, Outcome, solve
 from .sandbox import Sandbox
 
 CRITIC_STEPS = 12
 DIFF_LIMIT = 20_000
 
-FIELDS = ("TEST", "SUITE", "WHY", "DISPUTE")
+FIELDS = ("TEST", "SUITE", "WHY", "DISPUTE", "TRY")
+
+ModelFor = Callable[[str], Model]
 
 
 @dataclass(frozen=True)
 class Proof:
-    """เทสต์ที่ล้มเพราะบั๊ก มาจากคนเขียนเทสต์หรือตัวจับผิดก็ได้"""
+    """หลักฐานว่าโค้ดยังผิดอยู่ เช่น เทสต์ที่ล้ม หรือหน้าเว็บที่ตอบไม่เหมือนรุ่นเก่า"""
 
-    patch: bytes
-    files: tuple[str, ...]
-    command: str
-    output: str  # ผลตอนที่ยังล้ม
+    command: str  # ทำอะไรถึงเห็น
+    output: str  # ผลตอนที่ยังผิด
     note: str  # คำอธิบายให้คนอ่าน
+    patch: bytes = b""  # ไฟล์เทสต์ที่เพิ่ม ถ้ามี
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Dispute:
-    """เรื่องที่ตัวจับผิดกับคนแก้เห็นไม่ตรงกัน เก็บไว้ให้คนตัดสิน"""
+    """เรื่องที่คนแก้ยืนยันว่าไม่ต้องแก้ เก็บไว้ให้คนตัดสิน"""
 
     proof: Proof
     answer: str
@@ -58,20 +60,72 @@ class Repair:
 class Bench:
     """ของที่ทุกตัวในงานเดียวกันใช้ร่วมกัน"""
 
-    lab: Lab
     meter: Meter
     record: Callable[[str, str, dict[str, Any]], None]  # (ใคร, เกิดอะไร, รายละเอียด)
-    bug: str
-    protect: tuple[str, ...] = ()
     max_steps: int = 30
+
+
+@dataclass(frozen=True)
+class Finding:
+    """ผลตรวจ patch หนึ่งอันในสำเนาสะอาด"""
+
+    ok: bool
+    output: str
+    failed: tuple[Proof, ...] = ()  # เรื่องที่ยังไม่ผ่าน ถ้าว่างทั้งที่ไม่ ok คือยังไปไม่ถึงขั้นนั้น
+    debatable: bool = True  # คนแก้เถียงได้ว่าไม่ต้องแก้ แล้วให้คนตัดสิน
+
+
+class Goal(ABC):
+    """กติกาของงานหนึ่งแบบ: โจทย์คืออะไร ผ่านวัดจากอะไร ตัวจับผิดต้องเอาอะไรมายืนยัน"""
+
+    base: tuple[bytes, ...] = ()  # patch ที่ใส่ให้ก่อนเริ่มแก้ เช่น เทสต์ที่จับบั๊ก
+    off_limits: tuple[str, ...] = ()  # ที่ที่ห้ามคนแก้แตะ
+
+    def __init__(self, lab: Lab) -> None:
+        self.lab = lab
+
+    @abstractmethod
+    def assignment(self, number: int, reviewed: bool) -> tuple[str, str]:
+        """คำสั่งกับโจทย์ของคนแก้ตัวที่ number"""
+
+    @abstractmethod
+    def check(self, patch: bytes, found: Sequence[Proof], settled: Sequence[Proof]) -> Finding:
+        """ตรวจ patch รวมถึงเรื่องที่ตัวจับผิดเคยเจอ (found) เว้นเรื่องที่คนต้องตัดสินแล้ว (settled)"""
+
+    @abstractmethod
+    def review(self, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
+        """คำสั่งกับโจทย์ของตัวจับผิด"""
+
+    @abstractmethod
+    def read_case(self, text: str, box: Sandbox, tag: str, patch: bytes) -> Proof | Check | None:
+        """หลักฐานที่ตัวจับผิดส่งมา หรือเหตุผลที่ยังใช้ไม่ได้ หรือ None ถ้ามันหาที่ผิดไม่เจอ"""
+
+    @abstractmethod
+    def object(self, case: Proof, found: Sequence[Proof], box: Sandbox) -> str:
+        """บอกคนแก้ว่าตัวจับผิดเจออะไร box คือเครื่องของคนแก้ จะวางอะไรไว้ให้ลองเองก็ได้"""
+
+    def seen(self, box: Sandbox) -> set[str]:
+        """เรื่องที่คนแก้เห็นเองแล้วตอนลองในเครื่องของมัน"""
+        return set()
+
+    @abstractmethod
+    def finish(self, winner: Repair, kept: Sequence[Proof]) -> bytes:
+        """patch สุดท้ายที่จะเอาไปใส่ใน repo จริง"""
+
+    @abstractmethod
+    def evidence(self, winner: Repair) -> list[str]:
+        """อะไรบ้างที่ยืนยันว่าผู้ชนะแก้ถูก เขียนให้คนอ่าน"""
 
 
 def field(name: str, text: str) -> str:
     """อ่านค่าจากบรรทัดแบบ `TEST: คำสั่ง` ที่โมเดลเขียนไว้ท้ายข้อความ"""
-    found = re.search(rf"^[ \t>*-]*{name}:(.+)$", text, re.MULTILINE)
-    if not found:
-        return ""
-    return re.sub(r"^\*+", "", found.group(1).strip()).strip().strip("`").strip()
+    return next(iter(fields(name, text)), "")
+
+
+def fields(name: str, text: str) -> list[str]:
+    found = re.findall(rf"^[ \t>*-]*{name}:(.+)$", text, re.MULTILINE)
+    values = (re.sub(r"^\*+", "", value.strip()).strip() for value in found)
+    return [value[1:-1].strip() if value[:1] == value[-1:] == "`" else value for value in values]
 
 
 def prose(text: str) -> str:
@@ -80,104 +134,60 @@ def prose(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", DONE.sub("", text)).strip()
 
 
-def write_test(
-    bench: Bench, model: Model, suite: str, approve: Callable[[Proof], str]
-) -> tuple[Proof, str] | None:
-    """ให้ AI เขียนเทสต์ที่จับบั๊ก คืนเทสต์กับคำสั่งรันเทสต์ทั้งหมด หรือ None ถ้าทำไม่ได้
-
-    approve ส่งข้อความว่างกลับมาถ้าคนโอเค หรือบอกว่าอยากให้แก้อะไร
-    """
-    accepted: tuple[Proof, str] | None = None
-
-    with bench.lab.box() as box:
-
-        def verify(text: str) -> Check:
-            nonlocal accepted
-            proof = _check_proof(bench, box, text)
-            if isinstance(proof, Check):
-                return proof
-            whole = suite or field("SUITE", text)
-            whole = "" if whole.lower() == "none" else whole
-            bench.record("tester", "proof", _show(proof) | {"suite": whole})
-            wish = approve(proof)
-            bench.record("tester", "answer", {"wish": wish})
-            if wish:
-                return Check(False, f"The person who reported the bug wants a change: {wish}")
-            accepted = proof, whole
-            return Check(True, proof.output, proof.patch)
-
-        system = prompts.tester(bench.lab.network, STEP_TIMEOUT)
-        _work(bench, "tester", model, bench.bug, system, box, verify, bench.max_steps)
-    return accepted
-
-
 def fix(
-    bench: Bench,
-    number: int,
-    model_for: Callable[[str], Model],
-    commands: Sequence[str],
-    failing: str,
-    proof: Proof | None = None,
-    critic_rounds: int = 0,
+    bench: Bench, goal: Goal, number: int, model_for: ModelFor, critic_rounds: int = 0
 ) -> Repair:
-    """ให้ AI หนึ่งตัวแก้จน commands ผ่านหมดในสำเนาสะอาด และตัวจับผิดหาที่ผิดไม่เจอ"""
+    """ให้ AI หนึ่งตัวแก้จนผ่านกติกาในสำเนาสะอาด และตัวจับผิดหาที่ผิดไม่เจอ"""
     actor = f"fixer-{number}"
     model = model_for(actor)
-    base = [proof.patch] if proof else []
-    tests = proof.files if proof else ()
-    covered = tuple(f"{path.rstrip('/')}/" for path in bench.protect)
-    off_limits = (*bench.protect, *(name for name in tests if not name.startswith(covered)))
     found: list[Proof] = []
     disputes: list[Dispute] = []
+    shown: set[str] = set()
     rounds = 0
 
-    with bench.lab.box(*base) as box:
+    with goal.lab.box(*goal.base) as box:
 
         def verify(text: str) -> Check:
             nonlocal rounds
-            patch = box.diff(exclude=off_limits)
-            ignored = box.changed(off_limits)
-            verdict = bench.lab.check(commands, *base, patch)
-            if not verdict.ok:
-                dropped = f"\nEdits to these files were dropped: {', '.join(ignored)}"
-                return Check(
-                    False,
-                    "Your changes were applied to a clean copy of the repository and the check "
-                    f"failed:\n{verdict.output}{dropped if ignored else ''}",
-                    patch,
-                    ignored,
-                )
+            patch = box.diff(exclude=goal.off_limits)
+            ignored = box.changed(goal.off_limits)
+            settled = [dispute.proof for dispute in disputes]
+            finding = goal.check(patch, found, settled)
 
-            # เรื่องที่ตัวจับผิดเคยเจอต้องหายจริง หรือไม่ก็ต้องเถียงมาว่าทำไมไม่ใช่
-            answer = field("DISPUTE", text) if text else "ครบเพดานก่อนจะได้แก้เรื่องนี้"
-            for case in list(found):
-                again = bench.lab.check([case.command], *base, patch, case.patch)
-                if again.ok:
-                    continue
-                if not answer:
-                    return Check(
-                        False, f"The reviewer's test still fails:\n{again.output}", patch, ignored
-                    )
-                found.remove(case)
-                disputes.append(Dispute(case, answer))
-                bench.record(actor, "dispute", {"why": case.note, "answer": answer})
+            # คนแก้เถียงได้ว่าเรื่องไหนไม่ต้องแก้ แต่ต้องบอกเหตุผล และต้องเป็นเรื่องที่เคยเห็นแล้ว
+            answer = field("DISPUTE", text)
+            if not text and all(case in found for case in finding.failed):
+                answer = "ครบเพดานก่อนจะได้แก้เรื่องนี้"
+            known = {case.command for case in finding.failed} <= shown | goal.seen(box)
+            settles = finding.failed and finding.debatable and answer and known
+            if not finding.ok and not settles:
+                shown.update(case.command for case in finding.failed)
+                dropped = f"\nEdits to these files were dropped: {', '.join(ignored)}"
+                output = finding.output + (dropped if ignored else "")
+                return Check(False, output, patch, ignored)
+            if finding.failed:
+                about = {
+                    "notes": [case.note for case in finding.failed],
+                    "commands": [case.command for case in finding.failed],
+                }
+                bench.record(actor, "dispute", {**about, "answer": answer})
+                disputes.extend(Dispute(case, answer) for case in finding.failed)
+                found[:] = [case for case in found if case not in finding.failed]
 
             if text and rounds < critic_rounds and not bench.meter.empty:
                 rounds += 1
-                bench.record(actor, "passed", {"output": verdict.output})
+                bench.record(actor, "passed", {"output": finding.output})
                 known = [*found, *(dispute.proof for dispute in disputes)]
-                case = _challenge(bench, number, rounds, model_for, [*base, patch], known)
+                case = _challenge(bench, goal, number, rounds, model_for, patch, known)
                 if case:
                     found.append(case)
-                    return Check(False, _objection(case), patch, ignored)
-            return Check(True, verdict.output, patch, ignored)
+                    shown.add(case.command)
+                    return Check(False, goal.object(case, found, box), patch, ignored)
+            return Check(True, finding.output, patch, ignored)
 
-        system = prompts.fixer(
-            number, commands, off_limits, critic_rounds > 0, bench.lab.network, STEP_TIMEOUT
-        )
-        task = f"{bench.bug}\n\nThis command fails right now because of it:\n\n{failing}"
-        outcome = _work(bench, actor, model, task, system, box, verify, bench.max_steps)
-        lines = box.lines(exclude=off_limits)
+        system, task = goal.assignment(number, critic_rounds > 0)
+        outcome = work(bench, actor, model, task, system, box, verify, bench.max_steps)
+        lines = box.lines(exclude=goal.off_limits)
 
     repair = Repair(
         actor=actor,
@@ -208,10 +218,11 @@ def fix(
 
 def _challenge(
     bench: Bench,
+    goal: Goal,
     number: int,
     round_: int,
-    model_for: Callable[[str], Model],
-    fixed: Sequence[bytes],
+    model_for: ModelFor,
+    patch: bytes,
     known: Sequence[Proof],
 ) -> Proof | None:
     """ให้ตัวจับผิดหาเคสที่โค้ดซึ่งแก้แล้วยังพัง คืน None ถ้าหาไม่เจอ"""
@@ -219,66 +230,30 @@ def _challenge(
     tag = f"review_{number}_{round_}"
     case: Proof | None = None
 
-    with bench.lab.box(*fixed) as box:
+    with goal.lab.box(*goal.base, patch) as box:
 
         def verify(text: str) -> Check:
             nonlocal case
-            if field("TEST", text).lower() == "none":
-                return Check(True, "")
-            proof = _check_proof(bench, box, text, fixed)
-            if isinstance(proof, Check):
-                return proof
-            if not all(tag in name for name in proof.files):
-                return Check(False, f"Put the test in a file with `{tag}` in its name.")
-            case = proof
-            return Check(True, proof.output, proof.patch)
+            answer = goal.read_case(text, box, tag, patch) if text else None
+            if isinstance(answer, Check):
+                return answer
+            case = answer
+            return Check(True, case.output if case else "")
 
-        diff = fixed[-1].decode(errors="replace")[:DIFF_LIMIT]
-        task = f"The bug report:\n\n{bench.bug}\n\nThe fix:\n\n{diff}"
+        system, task = goal.review(tag, patch, known)
         if known:
             earlier = "\n".join(f"- {proof.note}" for proof in known)
             task += f"\n\nAlready reported, so look for something else:\n{earlier}"
-        system = prompts.critic(tag, bench.lab.network, STEP_TIMEOUT)
-        _work(bench, actor, model_for(actor), task, system, box, verify, CRITIC_STEPS)
+        work(bench, actor, model_for(actor), task, system, box, verify, CRITIC_STEPS)
 
     if case:
-        bench.record(f"fixer-{number}", "caught", _show(case))
+        bench.record(f"fixer-{number}", "caught", show(case))
     else:
         bench.record(f"fixer-{number}", "cleared", {})
     return case
 
 
-def _check_proof(
-    bench: Bench, box: Sandbox, text: str, fixed: Sequence[bytes] = ()
-) -> Proof | Check:
-    """เทสต์ที่โมเดลส่งมาต้องเป็นไฟล์ใหม่ รันได้ และล้มจริงในสำเนาสะอาด"""
-    command = field("TEST", text)
-    if not command:
-        return Check(False, "Add a line `TEST: <command>` that runs only the new test.")
-    if edited := box.edited():
-        return Check(False, f"Undo your changes to existing files: {', '.join(edited)}")
-    patch = box.diff()
-    if not patch:
-        return Check(False, "There is no new test file yet.")
-    verdict = bench.lab.check([command], *fixed, patch)
-    if verdict.ok:
-        return Check(False, f"That test passes, so it does not show a bug:\n{verdict.output}")
-    if verdict.could_not_run:
-        return Check(False, f"The TEST command cannot run in a clean copy:\n{verdict.output}")
-    note = field("WHY", text) or prose(text)
-    return Proof(patch, box.changed(), command, verdict.output, note)
-
-
-def _objection(case: Proof) -> str:
-    return (
-        f"The checks pass, but a reviewer found a case that still goes wrong: {case.note}\n\n"
-        f"Their test, which fails on your version:\n\n{case.patch.decode(errors='replace')}\n\n"
-        f"{case.output}\n\nFix the code if the reviewer is right. If the test expects something "
-        "wrong, leave the code as it is and add a line `DISPUTE: <why>` above TASK_DONE."
-    )
-
-
-def _show(proof: Proof) -> dict[str, Any]:
+def show(proof: Proof) -> dict[str, Any]:
     return {
         "note": proof.note,
         "command": proof.command,
@@ -288,7 +263,7 @@ def _show(proof: Proof) -> dict[str, Any]:
     }
 
 
-def _work(
+def work(
     bench: Bench,
     actor: str,
     model: Model,

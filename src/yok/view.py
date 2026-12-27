@@ -35,7 +35,22 @@ class View:
         self.console.print(Text(f"$ {event['setup']}", "dim"))
 
     def _on_start(self, event: dict[str, Any]) -> None:
-        self.console.print(Text.assemble(("อาการ  ", "dim"), (event["bug"], "bold")))
+        lead = "งาน" if event["kind"] == "upgrade" else "อาการ"
+        self.console.print(Text.assemble((f"{lead}  ", "dim"), (event["bug"], "bold")))
+
+    def _on_visiting(self, event: dict[str, Any]) -> None:
+        self._title(f"เปิดเว็บเดิมบน {event['version']} แล้วเดินดูทุกหน้า")
+
+    def _on_pages(self, event: dict[str, Any]) -> None:
+        pages = event["pages"]
+        self.console.print(f"จดคำตอบไว้ {len(pages)} คำขอ รุ่นใหม่ต้องตอบให้เหมือน")
+        for page in pages if self.detail else pages[:12]:
+            tone = "dim" if page["status"] < 400 else "yellow"
+            self.console.print(Text(f"  {page['status']}  {page['request']}", tone), soft_wrap=True)
+        if len(pages) > 12 and not self.detail:
+            self.console.print(Text(f"  ... อีก {len(pages) - 12} คำขอ", "dim"))
+        for command in event["tests"]:
+            self.console.print(Text(f"  เทสต์เดิมก็ต้องผ่านด้วย  {command}", "dim"))
 
     def _on_begin(self, event: dict[str, Any]) -> None:
         if event["actor"] == "tester":
@@ -70,7 +85,7 @@ class View:
         self._say(event["actor"], "ตอบผิดรูปแบบ ขอให้ตอบใหม่", ("", ""))
 
     def _on_passed(self, event: dict[str, Any]) -> None:
-        self._say(event["actor"], "เทสต์ผ่านในสำเนาสะอาด ส่งต่อให้ตัวจับผิด", ("ผ่าน", "green"))
+        self._say(event["actor"], "ผ่านการตรวจในสำเนาสะอาด ส่งต่อให้ตัวจับผิด", ("ผ่าน", "green"))
 
     def _on_caught(self, event: dict[str, Any]) -> None:
         self._say(event["actor"], event["note"], ("โดนจับผิด", "bold red"))
@@ -80,7 +95,8 @@ class View:
         self._say(event["actor"], "ตัวจับผิดหาที่ผิดไม่เจอ", ("รอด", "bold green"))
 
     def _on_dispute(self, event: dict[str, Any]) -> None:
-        self._say(event["actor"], f"ไม่เห็นด้วย: {event['answer']}", ("รอคนตัดสิน", "yellow"))
+        many = f" {len(event['notes'])} เรื่อง" if len(event["notes"]) > 1 else ""
+        self._say(event["actor"], f"ไม่แก้{many} เพราะ {event['answer']}", ("รอคนตัดสิน", "yellow"))
 
     def _on_verify(self, event: dict[str, Any]) -> None:
         actor = event["actor"]
@@ -88,7 +104,7 @@ class View:
             self._say(actor, f"แก้ไฟล์ที่ห้ามแตะ ตัดทิ้งแล้ว: {', '.join(event['ignored'])}", ("", ""))
         if event["ok"] or not self._thoughts.get(actor) or not actor.startswith("fixer"):
             return
-        self._say(actor, "บอกว่าเสร็จ แต่เทสต์ยังไม่ผ่าน", ("ยังไม่ผ่าน", "red"))
+        self._say(actor, "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", ("ยังไม่ผ่าน", "red"))
         self._quote(event["output"])
 
     def show_proof(self, proof: Proof) -> None:
@@ -111,9 +127,10 @@ class View:
                 table.add_column(heading)
             for repair in result.repairs:
                 won = repair is result.winner
+                missed = result.missed.get(repair.actor)
                 table.add_row(
                     name(repair.actor) + (" ชนะ" if won else ""),
-                    "ผ่าน" if repair.solved else "ไม่ผ่าน",
+                    f"พลาด {len(missed)} เรื่อง" if missed else "ผ่าน" if repair.solved else "ไม่ผ่าน",
                     str(repair.lines),
                     str(repair.steps),
                     str(len(repair.found) + len(repair.disputes)),
@@ -121,13 +138,15 @@ class View:
                 )
             self.console.print(table)
             self.console.print()
+            for actor, notes in result.missed.items():
+                self.console.print(f"{name(actor)} พลาดเรื่องที่ตัวจับผิดของตัวอื่นเจอ: {', '.join(notes)}")
 
         patch = _clip(result.patch.decode(errors="replace"), 80)
         if patch:
             self.console.print(Syntax(patch, "diff", background_color="default", word_wrap=True))
             self.console.print()
         if result.winner:
-            self.console.print(Text("แก้สำเร็จ", "bold green"))
+            self.console.print(Text("สำเร็จ", "bold green"))
             self.console.print(Text(result.winner.summary))
             for dispute in result.winner.disputes:
                 self.console.print(Text(f"รอตัดสิน: {dispute.proof.note}", "yellow"))

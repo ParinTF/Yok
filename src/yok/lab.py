@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
-from .sandbox import Sandbox, SandboxError, Snapshot, remove_all
+from .sandbox import Sandbox, SandboxError, Snapshot, open_gate, remove_all
 
 STEP_TIMEOUT = 120
 TEST_TIMEOUT = 600
@@ -27,14 +27,31 @@ class Verdict:
 
 
 class Lab:
-    def __init__(self, files: Snapshot, image: str, *, network: bool = False) -> None:
+    """ใช้กับ with ออกจากบล็อกแล้วคอนเทนเนอร์ทุกตัวของงานถูกลบ"""
+
+    def __init__(
+        self,
+        files: Snapshot,
+        image: str,
+        *,
+        network: bool = False,
+        allowed: Sequence[str] = (),
+        extras: Mapping[str, bytes] | None = None,
+        step_timeout: int = STEP_TIMEOUT,
+    ) -> None:
         self.network = network
+        self.allowed = tuple(allowed)  # ที่อยู่ในเน็ตที่ไปได้ แม้ network จะปิดอยู่
+        self.step_timeout = step_timeout
         self._files = files
         self._image = image
+        self._extras = extras or {}  # ไฟล์นอก repo ที่ทุกคอนเทนเนอร์ต้องมี
         self._label = f"yok={uuid4().hex}"
+        self._gate = open_gate(image, self.allowed, self._label) if allowed else ""
         self._closed = False
 
-    def box(self, *patches: bytes) -> Sandbox:
+    def box(
+        self, *patches: bytes, extras: Mapping[str, bytes] | None = None, network: bool = False
+    ) -> Sandbox:
         """คอนเทนเนอร์ใหม่ที่ใส่ patches ไว้แล้ว ใช้กับ with"""
         if self._closed:
             raise SandboxError("งานนี้ปิดไปแล้ว")
@@ -42,9 +59,11 @@ class Lab:
             self._files,
             self._image,
             patches=patches,
+            extras={**self._extras, **(extras or {})},
             label=self._label,
-            network=self.network,
-            timeout=STEP_TIMEOUT,
+            network=self.network or network,
+            gate_id=self._gate,
+            timeout=self.step_timeout,
         )
 
     def check(self, commands: Sequence[str], *patches: bytes) -> Verdict:
@@ -64,6 +83,12 @@ class Lab:
             for patch in filter(None, patches):
                 box.apply(patch)
             return box.diff()
+
+    def __enter__(self) -> Lab:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
     def close(self) -> None:
         self._closed = True  # ตัวที่ยังวิ่งค้างอยู่จะได้เปิดคอนเทนเนอร์ใหม่ไม่ได้

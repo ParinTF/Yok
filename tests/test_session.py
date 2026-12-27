@@ -7,9 +7,10 @@ import sys
 import pytest
 
 from yok import demo
+from yok.bugs import BugJob, run
 from yok.cli import main
 from yok.models import ModelError, Scripted
-from yok.session import Job, JobError, apply, latest, run
+from yok.session import JobError, apply, latest
 
 SUITE = "python -m unittest -q"
 FIXED = "```bash\nsed -i 's/qty > BULK/qty >= BULK/' shop/pricing.py\n```"
@@ -54,7 +55,7 @@ def test_demo_picks_the_smallest_fix_and_keeps_the_critics_test(played):
 
 
 def test_demo_result_can_be_applied_and_checked_by_hand(played):
-    shop = played / "demo-shop"
+    shop = played / "demo-buggy-shop"
     assert price(shop, 10) == 1000
     assert main(["apply", "--out", str(played)]) == 0
     assert (price(shop, 9), price(shop, 10)) == (900, 900)
@@ -69,9 +70,9 @@ def test_failing_suite_goes_straight_to_fixing(image, shop, tmp_path):
     test = shop / "tests" / "test_pricing.py"
     text = test.read_text(encoding="utf-8").replace("100, 20), 1800", "100, 10), 900")
     test.write_text(text, encoding="utf-8")
-    job = Job(repo=shop, test=SUITE, out=tmp_path / "runs")
+    job = BugJob(repo=shop, test=SUITE, out=tmp_path / "runs")
     result = run(job, lambda actor: Scripted([FIXED, "แก้แล้ว\nTASK_DONE"]), yes, quiet)
-    assert result.proof is None and result.winner.summary == "แก้แล้ว"
+    assert result.winner.summary == "แก้แล้ว" and "เพิ่มเทสต์" not in "".join(result.evidence)
     assert price(shop, 10) == 1000
     apply(result.folder)
     assert price(shop, 10) == 900
@@ -83,9 +84,9 @@ def test_says_when_the_old_tests_cannot_be_trusted(image, shop, tmp_path):
         "TEST: python -m unittest tests.test_ten_pieces -q\nSUITE: false\nTASK_DONE",
     ]
     scripts = {"tester": tester, "fixer-1": [FIXED, "TASK_DONE"]}
-    job = Job(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
+    job = BugJob(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
     result = run(job, lambda actor: Scripted(scripts[actor]), yes, quiet)
-    assert result.winner and result.unusable == "false" and len(result.commands) == 1
+    assert result.winner and "`false` ผ่าน" not in "".join(result.evidence)
     assert "`false` ล้มอยู่ก่อนแล้ว" in (result.folder / "report.md").read_text(encoding="utf-8")
 
 
@@ -95,7 +96,7 @@ def test_one_racer_breaking_down_does_not_stop_the_race(image, shop, tmp_path):
             raise ModelError("429")
         return Scripted(demo.SCRIPT["tester"] if actor == "tester" else [FIXED, "TASK_DONE"])
 
-    job = Job(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
+    job = BugJob(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
     result = run(job, model_for, yes, quiet)
     assert result.winner.actor == "fixer-2" and len(result.repairs) == 1
 
@@ -106,7 +107,7 @@ def test_everyone_breaking_down_is_reported(image, shop, tmp_path):
             return Scripted(demo.SCRIPT["tester"])
         raise ModelError("เครดิตหมด")
 
-    job = Job(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
+    job = BugJob(repo=shop, bug=demo.BUG, racers=2, out=tmp_path / "runs")
     with pytest.raises(ModelError, match="เครดิตหมด"):
         run(job, model_for, yes, quiet)
     (trace,) = (tmp_path / "runs").glob("*/trace.jsonl")
@@ -116,7 +117,7 @@ def test_everyone_breaking_down_is_reported(image, shop, tmp_path):
 
 def test_unsolved_work_is_kept_but_not_applied(image, shop, tmp_path):
     replies = {"tester": demo.SCRIPT["tester"], "fixer-1": ["```bash\necho x >> notes.txt\n```"]}
-    job = Job(repo=shop, bug=demo.BUG, max_steps=3, out=tmp_path / "runs")
+    job = BugJob(repo=shop, bug=demo.BUG, max_steps=3, out=tmp_path / "runs")
     replies["fixer-1"] *= 3
     result = run(job, lambda actor: Scripted(replies[actor]), yes, quiet)
     assert result.winner is None and b"notes.txt" in (result.folder / "patch.diff").read_bytes()
@@ -134,7 +135,7 @@ def test_unsolved_work_is_kept_but_not_applied(image, shop, tmp_path):
 )
 def test_refuses_to_start_without_something_to_prove(image, shop, tmp_path, options, message):
     with pytest.raises(JobError, match=message):
-        run(Job(repo=shop, out=tmp_path / "runs", **options), Scripted, yes, quiet)
+        run(BugJob(repo=shop, out=tmp_path / "runs", **options), Scripted, yes, quiet)
     assert not (tmp_path / "runs").exists()
 
 
@@ -163,7 +164,7 @@ def typed(monkeypatch):
     def answer(text):
         monkeypatch.setattr("sys.stdin", io.StringIO(text))
         view = View(Console(file=io.StringIO()))
-        proof = Proof(b"+++ b/t.py\n+x = 1\n", ("t.py",), "pytest", "FAILED", "note")
+        proof = Proof("pytest", "FAILED", "note", b"+++ b/t.py\n+x = 1\n", ("t.py",))
         return _approver(argparse.Namespace(yes=False), view)(proof)
 
     return answer

@@ -1,4 +1,4 @@
-"""งานหนึ่งชิ้นตั้งแต่ต้นจนจบ: พิสูจน์ว่ามีบั๊ก ปล่อยให้แข่งกันแก้ เลือกผู้ชนะ เก็บหลักฐาน"""
+"""ส่วนที่ทุกงานใช้เหมือนกัน: จดทุกอย่างที่เกิด ปล่อยให้แข่ง เลือกผู้ชนะ เก็บผลงาน"""
 
 from __future__ import annotations
 
@@ -7,19 +7,17 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from .agents import Bench, Proof, Repair, fix, write_test
-from .lab import Lab, Verdict
-from .loop import Meter, Model, Usage
-from .prepare import prepare
-from .prompts import DEFAULT_TASK
+from .agents import Bench, Goal, ModelFor, Proof, Repair, fix
+from .loop import Meter, Usage
 from .report import report
-from .sandbox import snapshot
 
 TOKENS_PER_RACER = 500_000
 
@@ -28,17 +26,13 @@ class JobError(RuntimeError):
     """เริ่มงานหรือใช้ผลงานไม่ได้ พร้อมเหตุผลที่คนอ่านแล้วแก้ได้"""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Job:
+    """สิ่งที่ทุกงานต้องบอก งานแต่ละแบบเพิ่มของตัวเองต่อจากนี้"""
+
     repo: Path
-    bug: str = ""  # เล่าอาการเป็นภาษาคน
-    test: str = ""  # คำสั่งรันเทสต์ทั้งหมดของ repo
-    protect: tuple[str, ...] = ()
     racers: int = 1
     critic_rounds: int = 0
-    image: str | None = None
-    setup: str | None = None  # คำสั่งลงของที่ repo ต้องใช้ None คือดูเอาจากไฟล์ใน repo
-    network: bool = False
     max_steps: int = 30
     token_budget: int = 0  # 0 คือคิดตามจำนวนตัวที่แข่ง
     note: str = ""  # ข้อความที่อยากให้ขึ้นในหน้าเว็บ
@@ -48,19 +42,17 @@ class Job:
 @dataclass(frozen=True)
 class Result:
     folder: Path
+    title: str
     winner: Repair | None
     repairs: tuple[Repair, ...]
-    proof: Proof | None
-    kept: tuple[Proof, ...]  # เทสต์ของตัวจับผิดที่ผู้ชนะผ่าน และแถมไปกับ patch
-    commands: tuple[str, ...]
-    unusable: str  # คำสั่งรันเทสต์เดิม ถ้ามันล้มอยู่ก่อนแล้วจนใช้เทียบไม่ได้
+    kept: tuple[Proof, ...]  # เรื่องที่ตัวจับผิดเจอ และผู้ชนะผ่านแล้ว
+    missed: dict[str, list[str]]  # เรื่องที่แต่ละตัวไม่ผ่านตอนสอบซ้ำ เพราะตัวจับผิดของตัวเองไม่เจอ
+    evidence: tuple[str, ...]
     patch: bytes
     seconds: float
     usage: Usage
 
 
-ModelFor = Callable[[str], Model]
-Approve = Callable[[Proof], str]
 Listen = Callable[[dict[str, Any]], None]
 
 
@@ -88,121 +80,79 @@ class Recorder:
         self._file.close()
 
 
-def run(job: Job, model_for: ModelFor, approve: Approve, listen: Listen) -> Result:
-    if not (job.bug or job.test):
-        raise JobError("บอกอาการของบั๊ก หรือใส่ --test อย่างน้อยหนึ่งอย่าง")
-    files = snapshot(job.repo, skip=job.out.resolve())
-    image = prepare(job.repo, files, job.image, job.setup, lambda setup: listen(_preparing(setup)))
-    lab = Lab(files, image, network=job.network)
-    try:
-        baseline = lab.check([job.test]) if job.test else None
-        if baseline and baseline.could_not_run:
-            raise JobError(f"รันคำสั่งเทสต์ไม่ได้ในคอนเทนเนอร์\n{baseline.output}")
-        if baseline and baseline.ok and not job.bug:
-            raise JobError("เทสต์ผ่านอยู่แล้ว บอกอาการของบั๊กมาด้วย แล้วมันจะเขียนเทสต์ให้เอง")
+@dataclass(frozen=True)
+class Run:
+    """งานที่กำลังทำอยู่"""
 
-        folder = _new_folder(job)
-        record = Recorder(folder, listen)
-        try:
-            return _repair(job, lab, baseline, folder, record, model_for, approve)
-        except BaseException as error:
-            message = str(error) or "ถูกสั่งให้หยุด"
-            record("job", "error", {"message": message})
-            raise
-        finally:
-            record.close()
-    finally:
-        lab.close()
+    folder: Path
+    title: str
+    record: Recorder
+    bench: Bench
 
 
-def _preparing(setup: str) -> dict[str, Any]:
-    return {"t": 0, "actor": "job", "event": "preparing", "setup": setup}
+def preparing(listen: Listen) -> Callable[[str], None]:
+    """บอกคนที่รออยู่ว่ากำลังลงของ ตอนนี้ยังไม่มีโฟลเดอร์งานให้จด"""
+    return lambda setup: listen({"t": 0, "actor": "job", "event": "preparing", "setup": setup})
 
 
-def _repair(
-    job: Job,
-    lab: Lab,
-    baseline: Verdict | None,
-    folder: Path,
-    record: Recorder,
-    model_for: ModelFor,
-    approve: Approve,
-) -> Result:
-    meter = Meter(job.token_budget or TOKENS_PER_RACER * job.racers)
-    bug = job.bug or DEFAULT_TASK
-    bench = Bench(lab, meter, record, bug, job.protect, job.max_steps)
+@contextmanager
+def open_run(job: Job, listen: Listen, kind: str, title: str) -> Iterator[Run]:
+    """เปิดโฟลเดอร์งานกับสมุดจด ถ้าข้างในล้มก็จดไว้ด้วยว่าล้มเพราะอะไร"""
+    folder = _new_folder(job)
+    record = Recorder(folder, listen)
     record(
         "job",
         "start",
         {
-            "bug": bug,
+            "kind": kind,
+            "bug": title,
             "note": job.note,
             "repo": job.repo.name,
-            "test": job.test,
             "racers": job.racers,
             "critic": job.critic_rounds > 0,
             "started": datetime.now().astimezone().isoformat(timespec="seconds"),
         },
     )
+    meter = Meter(job.token_budget or TOKENS_PER_RACER * job.racers)
+    try:
+        yield Run(folder, title, record, Bench(meter, record, job.max_steps))
+    except BaseException as error:
+        record("job", "error", {"message": str(error) or "ถูกสั่งให้หยุด"})
+        raise
+    finally:
+        record.close()
 
-    proof = None
-    unusable = ""
-    commands = [job.test]
-    failing = baseline.output if baseline else ""
-    if not baseline or baseline.ok:
-        written = write_test(bench, model_for("tester"), job.test, approve)
-        if not written:
-            raise JobError("เขียนเทสต์ที่จับบั๊กนี้ไม่ได้ ลองเล่าอาการให้ละเอียดขึ้น เช่น ใส่ตัวเลขจริง")
-        proof, suite = written
-        commands = [proof.command]
-        failing = proof.output
-        if suite:
-            # เทสต์เดิมใช้ตัดสินได้ก็ต่อเมื่อมันผ่านอยู่ก่อนแล้ว
-            usable = (baseline or lab.check([suite])).ok
-            record("job", "suite", {"command": suite, "ok": usable})
-            if usable:
-                commands.append(suite)
-            else:
-                unusable = suite
 
-    repairs = _race(
-        [
-            lambda number=number: fix(
-                bench, number, model_for, commands, failing, proof, job.critic_rounds
-            )
-            for number in range(1, job.racers + 1)
-        ]
-    )
-    winner, kept = _judge(lab, proof, commands, repairs)
-    if winner:
-        tests = [item.patch for item in (proof, *kept) if item]
-        patch = lab.combine(*tests, winner.patch)
-    else:
-        patch = max(repairs, key=lambda repair: repair.lines).patch
-
+def compete(job: Job, goal: Goal, run: Run, model_for: ModelFor) -> Result:
+    """ปล่อยคนแก้ทุกตัวพร้อมกัน เลือกผู้ชนะ แล้วเก็บผลงานลงโฟลเดอร์ของงาน"""
+    numbers = range(1, job.racers + 1)
+    entry = partial(fix, run.bench, goal, model_for=model_for, critic_rounds=job.critic_rounds)
+    repairs = _race([partial(entry, number) for number in numbers])
+    winner, kept, missed = _judge(goal, repairs)
     result = Result(
-        folder=folder,
+        folder=run.folder,
+        title=run.title,
         winner=winner,
         repairs=tuple(repairs),
-        proof=proof,
         kept=tuple(kept),
-        commands=tuple(commands),
-        unusable=unusable,
-        patch=patch,
-        seconds=record.seconds,
-        usage=meter.used,
+        missed=missed,
+        evidence=tuple(goal.evidence(winner)) if winner else (),
+        patch=goal.finish(winner, kept) if winner else max(repairs, key=lambda r: r.lines).patch,
+        seconds=run.record.seconds,
+        usage=run.bench.meter.used,
     )
     _save(job, result)
-    record(
+    run.record(
         "job",
         "finish",
         {
             "solved": winner is not None,
             "winner": winner.actor if winner else "",
             "summary": winner.summary if winner else "",
-            "kept": [test.note for test in kept],
-            "patch": patch.decode(errors="replace"),
-            "tokens": meter.used.total,
+            "kept": [case.note for case in kept],
+            "missed": missed,
+            "patch": result.patch.decode(errors="replace"),
+            "tokens": result.usage.total,
         },
     )
     return result
@@ -234,28 +184,31 @@ def _race(entries: Sequence[Callable[[], Repair]]) -> list[Repair]:
 
 
 def _judge(
-    lab: Lab, proof: Proof | None, commands: Sequence[str], repairs: Sequence[Repair]
-) -> tuple[Repair | None, list[Proof]]:
-    """เอาโจทย์ที่ตัวจับผิดทุกตัวเจอมาสอบทุกคนซ้ำ แล้วเลือกคนที่พลาดน้อยสุดและแก้น้อยสุด"""
-    base = [proof.patch] if proof else []
+    goal: Goal, repairs: Sequence[Repair]
+) -> tuple[Repair | None, list[Proof], dict[str, list[str]]]:
+    """เอาเรื่องที่ตัวจับผิดทุกตัวเจอมาสอบทุกคนซ้ำ แล้วเลือกคนที่พลาดน้อยสุดและแก้น้อยสุด"""
     cases = [case for repair in repairs for case in repair.found]
+    missed: dict[str, list[str]] = {}
     ranked = []
     for repair in repairs:
         if not repair.solved:
             continue
-        kept: list[Proof] = []
-        for case in cases:
-            tests = [*kept, case]
-            together = [*commands, *(test.command for test in tests)]
-            patches = [*base, repair.patch, *(test.patch for test in tests)]
-            if lab.check(together, *patches).ok:
-                kept.append(case)
-        missed = len(cases) - len(kept) + len(repair.disputes)
-        ranked.append(((missed, repair.lines, repair.steps), repair, kept))
+        failed: tuple[Proof, ...] = ()
+        if cases:
+            settled = [dispute.proof for dispute in repair.disputes]
+            finding = goal.check(repair.patch, cases, settled)
+            failed = finding.failed
+            if not finding.ok and not failed:
+                continue  # ผ่านตอนแข่งแต่ตรวจซ้ำแล้วไม่ผ่าน เชื่อไม่ได้
+        if failed:
+            missed[repair.actor] = [case.note for case in failed]
+        doubts = len(failed) + len(repair.disputes)
+        kept = [case for case in cases if case not in failed]
+        ranked.append(((doubts, repair.lines, repair.steps), repair, kept))
     if not ranked:
-        return None, []
+        return None, [], missed
     _, winner, kept = min(ranked, key=lambda item: item[0])
-    return winner, kept
+    return winner, kept, missed
 
 
 def _save(job: Job, result: Result) -> None:
@@ -266,8 +219,8 @@ def _save(job: Job, result: Result) -> None:
         "solved": winner is not None,
         "winner": winner.actor if winner else None,
         "repo": str(job.repo),
-        "bug": job.bug,
-        "commands": list(result.commands),
+        "title": result.title,
+        "evidence": list(result.evidence),
         "seconds": result.seconds,
         "tokens": asdict(result.usage),
         "racers": [
@@ -280,6 +233,7 @@ def _save(job: Job, result: Result) -> None:
                 "lines": repair.lines,
                 "caught": len(repair.found) + len(repair.disputes),
                 "disputes": len(repair.disputes),
+                "missed": result.missed.get(repair.actor, []),
                 "ignored_edits": list(repair.ignored),
             }
             for repair in result.repairs

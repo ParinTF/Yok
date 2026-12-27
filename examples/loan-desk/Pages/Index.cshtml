@@ -1,0 +1,17 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "ของทั้งหมด";
+}
+<form method="get">
+    <select asp-for="Kind" asp-items="Model.Kinds">
+        <option value="">ทุกประเภท</option>
+    </select>
+    <button>ดู</button>
+</form>
+<ul>
+    @foreach (var item in Model.Items)
+    {
+        <li>@item.Name (@item.Kind) <a asp-page="/Borrow" asp-route-id="@item.Id">ยืม</a></li>
+    }
+</ul>

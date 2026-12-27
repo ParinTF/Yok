@@ -61,6 +61,7 @@ jobs:
           "DOCKER_HOST=tcp://${address}:2375" | Add-Content $env:GITHUB_ENV
       - run: uv run pytest -q --durations=5
       - run: uv run yok demo
+      - run: uv run yok demo upgrade
       - if: failure()
         shell: wsl-bash {0}
         run: uptime; journalctl --unit docker --no-pager --lines 40

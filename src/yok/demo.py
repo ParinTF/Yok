@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from .agents import ModelFor
 from .models import Scripted
 
-REPO = Path(__file__).resolve().parents[2] / "examples" / "buggy-shop"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+REPO = EXAMPLES / "buggy-shop"
 BUG = "ซื้อครบ 10 ชิ้นแล้วไม่ได้ส่วนลด"
 NOTE = "เดโมนี้ใช้คำตอบที่เขียนเตรียมไว้แทน AI แต่ทุกคำสั่งรันจริงใน Docker"
 PACE = 0.012  # วินาทีต่อตัวอักษร ให้เหมือนมีคนคิดอยู่
@@ -18,7 +21,7 @@ PACE = 0.012  # วินาทีต่อตัวอักษร ให้เ
 LOOK_AROUND_TEN = """\
 ```bash
 python -c "from shop.pricing import subtotal; print([(n, subtotal(100, n)) for n in (8, 9, 10, 11)])"
-```"""  # noqa: E501
+```"""
 
 SCRIPT = {
     "tester": [
@@ -201,7 +204,7 @@ TASK_DONE""",
 }
 
 
-def cast(pace: float = PACE):
+def cast(script: Mapping[str, Sequence[str]] = SCRIPT, pace: float = PACE) -> ModelFor:
     """คืนฟังก์ชันที่แจกบทให้แต่ละตัว ตัวที่ถูกเรียกซ้ำจะเล่นต่อจากเดิม"""
-    actors = {actor: Scripted(replies, pace=pace) for actor, replies in SCRIPT.items()}
+    actors = {actor: Scripted(replies, pace=pace) for actor, replies in script.items()}
     return actors.__getitem__

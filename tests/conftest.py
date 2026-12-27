@@ -36,7 +36,5 @@ def bench(shop, image):
         events.append(SimpleNamespace(actor=actor, kind=kind, **data))
 
     lab = Lab(snapshot(shop), image)
-    yield SimpleNamespace(
-        bench=Bench(lab, Meter(10**9), record, demo.BUG, protect=("tests",)), events=events, lab=lab
-    )
+    yield SimpleNamespace(bench=Bench(Meter(10**9), record), events=events, lab=lab)
     lab.close()

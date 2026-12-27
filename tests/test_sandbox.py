@@ -45,6 +45,21 @@ def test_snapshot_leaves_out_secrets_and_junk(repo):
     }  # fmt: skip
 
 
+def test_one_file_can_be_swapped_without_touching_the_repo(repo, image):
+    files = snapshot(repo).replace({"app.py": b"three\n", "tests/test_app.py": b""})
+    with Sandbox(files, image, extras={"/opt/tool/run": b"#!/bin/sh\necho ran\n"}) as box:
+        assert box.run("cat app.py; wc -c < tests/test_app.py; ls").output.startswith(
+            "three\n0\napp.py"
+        )
+        assert box.edited() == ()
+        # ของที่วางไว้นอก repo ใช้ได้แต่แก้ไม่ได้
+        assert box.run("/opt/tool/run").output == "ran"
+        box.run("echo x >> /opt/tool/run; rm -f /opt/tool/run")
+        assert box.read("/opt/tool/run") == b"#!/bin/sh\necho ran\n"
+        assert box.read("/work/app.py") == b"three\n"
+    assert (repo / "app.py").read_bytes() == b"one\ntwo\n"
+
+
 def test_run_reports_exit_code_and_both_streams(box):
     result = box.run("echo ออก; echo err >&2; exit 7")
     assert (result.exit_code, result.output) == (7, "ออก\nerr")

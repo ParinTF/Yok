@@ -1,0 +1,23 @@
+@page "{id:int}"
+@model BorrowModel
+@{
+    ViewData["Title"] = "ยืม" + Model.Item.Name;
+}
+<form method="post">
+    <p>
+        <label asp-for="Borrower"></label>
+        <input asp-for="Borrower" />
+        <span asp-validation-for="Borrower"></span>
+    </p>
+    <p>
+        <label asp-for="DueDate"></label>
+        <input asp-for="DueDate" />
+        <span asp-validation-for="DueDate"></span>
+    </p>
+    <p>
+        <label asp-for="Note"></label>
+        <input asp-for="Note" />
+        <span asp-validation-for="Note"></span>
+    </p>
+    <button>ยืนยันการยืม</button>
+</form>

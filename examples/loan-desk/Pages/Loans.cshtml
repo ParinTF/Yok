@@ -1,0 +1,25 @@
+@page
+@model LoansModel
+@{
+    ViewData["Title"] = "รายการยืม";
+}
+@if (TempData["Message"] != null)
+{
+    <p class="message">@TempData["Message"]</p>
+}
+<table>
+    <tr><th>ของ</th><th>ผู้ยืม</th><th>ยืมเมื่อ</th><th>กำหนดคืน</th><th>หมายเหตุ</th><th></th></tr>
+    @foreach (var loan in Model.Loans)
+    {
+        <tr>
+            <td>@loan.Item.Name</td>
+            <td>@loan.Borrower</td>
+            <td>@loan.BorrowedOn.ToString("d MMM yyyy")</td>
+            <td>@loan.DueDate.ToString("d MMM yyyy")</td>
+            <td>@(loan.Note ?? "-")</td>
+            <td>
+                <form method="post" asp-page-handler="Return" asp-route-id="@loan.Id"><button>คืนแล้ว</button></form>
+            </td>
+        </tr>
+    }
+</table>

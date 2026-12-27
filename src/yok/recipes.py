@@ -28,13 +28,13 @@ def detect(repo: Path) -> Recipe:
 
 
 def _dotnet(repo: Path) -> Recipe | None:
-    projects = sorted(_find(repo, "*.*proj"))
+    projects = sorted(find(repo, "*.*proj"))
     if not projects:
         return None
     # ถ้ามี solution ที่รวมทุกโปรเจคไว้แล้วก็สั่งที่เดียวพอ
     targets = sorted([*repo.glob("*.sln"), *repo.glob("*.slnx")])[:1] or projects
     names = [shlex.quote(target.relative_to(repo).as_posix()) for target in targets]
-    inputs = [path for pattern in DOTNET_INPUTS for path in _find(repo, pattern)]
+    inputs = [path for pattern in DOTNET_INPUTS for path in find(repo, pattern)]
     inputs += [path for path in repo.iterdir() if path.name.lower() == "nuget.config"]
     setup = " && ".join(f"dotnet restore {name}" for name in names)
     return Recipe("dotnet", setup, tuple(sorted({*inputs, *targets})))
@@ -77,7 +77,8 @@ def _python(repo: Path) -> Recipe | None:
     return Recipe("python", f"{version} pip install {shlex.join(wanted)}", tuple(inputs))
 
 
-def _find(repo: Path, pattern: str) -> Iterator[Path]:
+def find(repo: Path, pattern: str) -> Iterator[Path]:
+    """ไฟล์ใน repo ที่ชื่อตรงกับ pattern เว้นโฟลเดอร์ของที่สร้างใหม่ได้"""
     for path in repo.rglob(pattern):
         if not IGNORED & set(path.relative_to(repo).parts):
             yield path

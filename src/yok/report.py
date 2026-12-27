@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
+
+from .agents import Dispute, Proof
 
 if TYPE_CHECKING:
     from .session import Job, Result
@@ -13,6 +16,8 @@ REASONS = {
     "token_budget": "ครบเพดาน token",
 }
 
+MOST_SAMPLES = 3  # ตัวอย่างของแต่ละเรื่องที่รอคนตัดสิน
+
 
 def name(actor: str) -> str:
     """ชื่อที่คนอ่านเข้าใจ เช่น fixer-2 เป็น ตัวที่ 2"""
@@ -22,31 +27,32 @@ def name(actor: str) -> str:
     return {"fixer": f"ตัวที่ {number}", "critic": f"ตัวจับผิด {number}"}.get(role, actor)
 
 
+def _disputes(disputes: Sequence[Dispute]) -> Iterator[str]:
+    """เรื่องที่คนแก้ให้เหตุผลเดียวกันบอกรวมกันครั้งเดียว พร้อมตัวอย่างให้คนดูเอง"""
+    groups: dict[str, list[Proof]] = {}
+    for dispute in disputes:
+        groups.setdefault(dispute.answer, []).append(dispute.proof)
+    for answer, proofs in groups.items():
+        listed = "\n".join(f"- {proof.note}" for proof in proofs)
+        samples = list(dict.fromkeys(proof.output for proof in proofs))[:MOST_SAMPLES]
+        shown = "\n\n".join(f"```diff\n{sample}\n```" for sample in samples)
+        yield f"คนแก้บอกว่า: {answer}\n\n{listed}\n\n{shown}"
+
+
 def report(job: Job, result: Result) -> str:
     winner = result.winner
-    parts = [f"## อาการ\n\n{job.bug or 'เทสต์ที่มีอยู่ล้ม'}"]
+    parts = [f"## งาน\n\n{result.title}"]
     if winner:
         parts.append(f"## สิ่งที่แก้\n\n{winner.summary or 'ดูใน patch'}")
+        parts.append("## หลักฐาน\n\n" + "\n".join(f"- {line}" for line in result.evidence))
     else:
         parts.append("## ผล\n\nยังแก้ไม่ได้")
 
-    if winner:
-        proof = [f"- `{command}` ผ่านในสำเนาสะอาดของ repo" for command in result.commands]
-        if result.proof:
-            files = ", ".join(f"`{file}`" for file in result.proof.files)
-            proof.insert(0, f"- เพิ่มเทสต์ {files} ซึ่งล้มก่อนแก้และผ่านหลังแก้")
-            if len(result.commands) == 1:
-                why = f"เทสต์เดิม `{result.unusable}` ล้มอยู่ก่อนแล้ว" if result.unusable else "ไม่มีเทสต์เดิม"
-                proof.append(f"- **ระวัง** {why} เลยยืนยันไม่ได้ว่าส่วนอื่นไม่พังไปด้วย")
-        parts.append("## หลักฐาน\n\n" + "\n".join(proof))
-
-    if job.critic_rounds and winner:
-        lines = [f"- เจอระหว่างแก้และเพิ่มเป็นเทสต์แล้ว: {case.note}" for case in result.kept]
-        lines += [
-            f"- **รอคนตัดสิน** ตัวจับผิดบอกว่า: {dispute.proof.note} แต่คนแก้ตอบว่า: {dispute.answer}"
-            for dispute in winner.disputes
-        ]
-        parts.append("## ตัวจับผิด\n\n" + "\n".join(lines or ["- หาเคสที่ยังพังไม่เจอ"]))
+    if winner and winner.disputes:
+        parts.append("## รอคนตัดสิน\n\n" + "\n\n".join(_disputes(winner.disputes)))
+    if winner and job.critic_rounds:
+        found = [f"- เจอระหว่างแก้ และผู้ชนะผ่านแล้ว: {case.note}" for case in result.kept]
+        parts.append("## ตัวจับผิด\n\n" + "\n".join(found or ["- หาที่ผิดไม่เจอ"]))
 
     if len(result.repairs) > 1:
         rows = [

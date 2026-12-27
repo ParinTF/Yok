@@ -10,12 +10,12 @@ import pytest
 
 from yok import demo
 from yok.agents import Proof
+from yok.bugs import BugJob, run
 from yok.lab import Lab
 from yok.models import Scripted
 from yok.prepare import prepare
 from yok.recipes import Recipe, detect
 from yok.sandbox import SandboxError, snapshot
-from yok.session import Job, run
 
 PIP = "SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 pip install "
 
@@ -183,9 +183,9 @@ public class TenPiecesTests
         shown.append(proof)
         return ""
 
-    job = Job(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
+    job = BugJob(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
     result = run(job, lambda actor: Scripted(scripts[actor]), approve, lambda event: None)
     assert "Expected: 900" in shown[0].output
-    assert result.winner and len(result.commands) == 2, result.repairs
+    assert result.winner and len(result.evidence) == 3, result.repairs
     names = [line[6:] for line in result.patch.decode().splitlines() if line.startswith("+++ b/")]
     assert names == [new, "Shop/Pricing.cs"]
