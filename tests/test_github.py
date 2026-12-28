@@ -126,6 +126,12 @@ def test_an_issue_can_point_at_a_folder_and_drop_the_form_headings(tmp_path):
             github.Issue("me/shop", 1, "x", f"### Folder\n\n{folder}").place(tmp_path / "parts")
 
 
+def test_reads_a_form_whose_lines_end_the_windows_way(hub):
+    form = {"title": "yok: ", "body": FORM.replace("\n", "\r\n")}
+    (hub / "issues.json").write_text(json.dumps({"14": form}), encoding="utf-8")
+    assert github.read("me/shop", 14) == github.Issue("me/shop", 14, "yok: ", FORM)
+
+
 def test_progress_is_told_in_the_issue_even_without_the_right_to_open_a_pull_request(
     image, hub, tmp_path, monkeypatch
 ):

@@ -88,7 +88,8 @@ def parse(text: str) -> tuple[str, int]:
 
 def read(repo: str, number: int) -> Issue:
     data = json.loads(_gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-    return Issue(repo, number, data["title"], data["body"])
+    # สิ่งที่พิมพ์บนหน้าเว็บของ GitHub อาจขึ้นบรรทัดใหม่แบบ Windows
+    return Issue(repo, number, data["title"], data["body"].replace("\r\n", "\n"))
 
 
 def comment(issue: Issue, text: str) -> None:
