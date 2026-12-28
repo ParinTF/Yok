@@ -31,6 +31,7 @@ from .agents import (
 from .lab import Lab
 from .loop import Check, Model
 from .prepare import prepare
+from .report import CAREFUL
 from .sandbox import Sandbox, SandboxError, snapshot
 from .session import Job, JobError, Listen, Result, Run, compete, open_run, preparing
 
@@ -43,11 +44,24 @@ NEVER_RAN = re.compile(
     re.MULTILINE,
 )
 
+# ไฟล์ที่เขียนผิดจนอ่านไม่ได้ ต่อให้ทำของใหม่เสร็จก็ยังล้ม
+A_TYPO = re.compile(r"SyntaxError|IndentationError|syntax error|error CS10[0-5]\d|error TS1\d{3}\b")
+
 # คำสั่งที่ไปไม่ถึงเทสต์เลย ต่อให้ทำของใหม่เสร็จก็ยังล้มเหมือนเดิม
 WRONG_COMMAND = re.compile(r"error MSB(?:10\d\d|4025)|Ran 0 tests|no tests ran")
 
 # ไฟล์เทสต์ตามที่แต่ละภาษานิยมตั้งชื่อ เช่น tests/x.py, x.test.ts, x_test.go, ShopTests/X.cs
-TEST_FILE = re.compile(r"(?:^|/)tests?(?:/|_|\.)|[._]test\.|Tests?(?:/|\.cs)|(?:^|/)__tests__/")
+TEST_FILE = re.compile(
+    r"(?:^|/)tests?(?:/|_|\.)|[._](?:test|spec)\.|Tests?(?:/|\.cs)|(?:^|/)__tests__/"
+)
+# โฟลเดอร์ที่มีแต่ของเทสต์ รวมถึงผลที่ควรได้ซึ่งเก็บไว้เป็นไฟล์
+TEST_PLACE = re.compile(r"(?:^|/)(?:tests?|__tests__|__snapshots__|[\w.]*\.Tests?)/(?!.*proj$)")
+# นอกนั้นดูแค่ชื่อไม่พอ เช่น ABTest.cs เป็นโค้ดจริงก็ได้
+A_TEST = re.compile(
+    r"^\s*\[(?:Fact|Theory|Test|TestMethod|TestCase|DataTestMethod)\b|\bdef test_|\bunittest\b"
+    r"|\bpytest\b|^func Test|\b(?:describe|it|test)(?:\.\w+)?\(",
+    re.MULTILINE,
+)
 A_FILE = re.compile(r"[\w./-]*\w\.[a-z]{1,6}\b")  # เช่น shop/pay.py
 A_CALL = re.compile(r"\b([A-Za-z_]\w*)\(")  # เช่น split(total, months)
 
@@ -160,6 +174,7 @@ def settle(bench: Bench, lab: Lab, wish: str, model: Model) -> tuple[str, list[s
         # บางโมเดลใส่ชื่อจริงแทนคำว่า NAME เช่น `split: shop/pay.py split(total)`
         guessed = [line for line in fields(r"[\w.]+", text, whole=True) if A_FILE.match(line)]
         named = [name for name in fields("NAME", text, whole=True) if name] or guessed
+        named = [name for name in named if name.lower() != "none"]
         return [name for name in named if not TEST_FILE.search("".join(A_FILE.findall(name)[:1]))]
 
     # ถ้าเปลี่ยนชื่อที่คนขอบอกมาเอง ทุกทีมจะผิดเหมือนกันหมดโดยไม่มีใครค้าน
@@ -167,7 +182,7 @@ def settle(bench: Bench, lab: Lab, wish: str, model: Model) -> tuple[str, list[s
 
     def verify(text: str) -> Check:
         agreed = "\n".join(names(text))
-        if not agreed:
+        if not agreed and field("NAME", text).lower() != "none":
             lead = "Every new name needs a line of its own that starts with the word NAME, such as"
             return Check(False, f"{lead} `{prompts.PLANNED}`.")
         lost = [f"`{name}`" for name in given if not re.search(rf"\b{name}\b", agreed)]
@@ -213,6 +228,7 @@ class BugGoal(Goal):
         self._failing = failing
         self._warnings = [f"{warning} เลยยืนยันไม่ได้ว่าส่วนอื่นไม่พังไปด้วย"] if warning else []
         self._protect = tuple(protect)
+        self._old_tests = frozenset(old_tests(lab))
         self._doubted: set[bytes] = set()
         self._rewrite = rewrite
         self._appeals = self._refusals = 0
@@ -224,12 +240,15 @@ class BugGoal(Goal):
     def _adopt(self, proof: Proof) -> None:
         """ใช้เทสต์นี้เป็นเกณฑ์"""
         self.proof = proof
-        self.base = (proof.patch,)
+        self.base = (proof.patch, proof.edits)
         self.about = proof.files
         self._commands = (proof.command, *self._commands[1:])
         covered = tuple(f"{path.rstrip('/')}/" for path in self._protect)
         tests = (name for name in proof.files if not name.startswith(covered))
         self.off_limits = tuple(dict.fromkeys([*self._protect, *self.off_limits, *tests]))
+
+    def guards(self, name: str) -> bool:
+        return name in self._old_tests or super().guards(name)
 
     def appeal(self, actor: str, reason: str, patch: bytes, box: Sandbox) -> str:
         with self._lock:
@@ -245,18 +264,20 @@ class BugGoal(Goal):
                 return f"The test writer looked again and says that the test is right.{why}"
             self._adopt(new)
             self._warnings.append(f"เทสต์ถูกแก้ระหว่างทาง ดูให้ดีว่ายังตรงกับบั๊ก เพราะคนแก้บอกว่า {reason}")
-            self.handed = tuple(dict.fromkeys([*self.handed, *old.files, *new.files]))
-        box.run(f"git rm -qrf --ignore-unmatch -- {shlex.join(old.files)}")
-        box.apply(new.patch)
+            ours = [name for test in (old, new) for name in (*test.files, *touched(test.edits))]
+            self.handed = tuple(dict.fromkeys([*self.handed, *ours]))
+        box.restore(ours)
+        for test in filter(None, (new.patch, new.edits)):
+            box.apply(test)
         return (
             "You were right about the test. It has been corrected, also in your copy, and this "
             f"runs it now: {new.command}"
         )
 
     def assignment(self, number: int, reviewed: bool) -> tuple[str, str]:
-        system = prompts.fixer(
-            self._new, number, self._commands, self.off_limits, reviewed, self.lab
-        )
+        others = any(not super(BugGoal, self).guards(name) for name in self._old_tests)
+        protected = [*self.off_limits, *(["every other test that is already there"] * others)]
+        system = prompts.fixer(self._new, number, self._commands, protected, reviewed, self.lab)
         lead = "succeeds once it is done" if self._new else "fails right now because of it"
         task = f"{self._bug}\n\nThis command {lead}:\n\n{self._failing}"
         if said := self._promises():
@@ -294,9 +315,13 @@ class BugGoal(Goal):
             f"The {asked}:\n\n{self._bug}\n\nThe {made}:\n\n{diff}\n\n"
             f"With the {made} these pass, so there is no need to run them again:\n\n{passing}"
         )
+        if self.proof and self.proof.edits:
+            edits = self.proof.edits.decode(errors="replace")[:DIFF_LIMIT]
+            task += prompts.CORRECTED.format(request=asked, made=made, edits=edits)
         if said := self._promises(touched(patch)):
             numbers = promises.share(said, turn)
             task += prompts.PROMISED.format(listed=promises.listed(said), numbers=numbers)
+            task += prompts.CHANGED if self._new else ""
         return prompts.critic(self._new, turn, tag, self.lab), task
 
     def read_case(self, text: str, box: Sandbox, tag: str, patch: bytes) -> Proof | Check | None:
@@ -327,12 +352,30 @@ class BugGoal(Goal):
         if self.proof:
             files = ", ".join(f"`{file}`" for file in self.proof.files)
             lines.insert(0, f"เพิ่มเทสต์ {files} ซึ่งล้มก่อนแก้และผ่านหลังแก้")
-        return [*lines, *(f"**ระวัง** {warning}" for warning in self._warnings)]
+            lines += corrected(self.proof.edits)
+        return [*lines, *(f"{CAREFUL} {warning}" for warning in self._warnings)]
+
+
+def old_tests(lab: Lab) -> list[str]:
+    """เทสต์ที่มีอยู่ใน repo แล้ว"""
+    return [
+        name
+        for name in lab.files.names
+        if TEST_PLACE.search(name)
+        or (TEST_FILE.search(name) and A_TEST.search(lab.files.read(name)))
+    ]
+
+
+def corrected(edits: bytes) -> list[str]:
+    """บอกคนว่าเทสต์เดิมถูกแก้ด้วย เพราะเทสต์เดิมคือสิ่งที่บอกว่าของเก่าต้องไม่เปลี่ยน"""
+    files = ", ".join(f"`{file}`" for file in touched(edits))
+    why = "เพราะของเดิมคุมแบบที่ขอให้เปลี่ยน ดูว่าเปลี่ยนเท่าที่ตั้งใจ"
+    return [f"{CAREFUL} แก้เทสต์เดิม {files} ด้วย {why}"] if files else []
 
 
 def _same(one: Proof, other: Proof) -> bool:
     """เทสต์อันเดิมทั้งไฟล์และคำสั่ง บางทีไฟล์ถูกแล้วแต่คำสั่งที่รันมันผิด"""
-    return (one.patch, one.command) == (other.patch, other.command)
+    return (one.patch, one.edits, one.command) == (other.patch, other.edits, other.command)
 
 
 def write_test(
@@ -357,7 +400,8 @@ def write_test(
     with lab.box() as box:
         if earlier:
             old, reason, built = earlier
-            box.apply(old.patch)
+            for test in filter(None, (old.patch, old.edits)):
+                box.apply(test)
             files = ", ".join(old.files)
             request = "request" if new else "bug report"
             task = prompts.SECOND_LOOK.format(
@@ -366,18 +410,19 @@ def write_test(
 
         def verify(text: str) -> Check:
             nonlocal accepted
-            proof = _check_proof(lab, box, text, doubted, new=new)
-            if isinstance(proof, Check):
-                return proof
             whole = suite or field("SUITE", text)
             whole = "" if whole.lower() == "none" else whole
+            proof = _check_proof(lab, box, text, doubted, new=new, suite=whole)
+            if isinstance(proof, Check):
+                return proof
             if earlier and _same(proof, earlier[0]):  # ยืนยันอันเดิม ไม่ต้องถามคนซ้ำ
                 accepted = proof, whole
                 return Check(True, proof.output, proof.patch)
             if earlier and len(tried) < TRIALS and not any(_same(proof, one) for one in tried):
                 # เทสต์ที่ผิดที่หนึ่งมักผิดอีกที่ ถ้าไม่ลองตอนนี้ คนแก้ต้องเจอเองแล้วเถียงทีละที่
                 tried.append(proof)
-                trial = lab.check([proof.command], proof.patch, built)
+                commands = [proof.command, *([whole] if proof.edits else [])]
+                trial = lab.check(commands, proof.patch, proof.edits, built)
                 if not trial.ok:
                     return Check(False, prompts.STILL_FAILS.format(output=trial.output))
             bench.record("tester", "proof", show(proof) | {"suite": whole})
@@ -400,10 +445,12 @@ def _check_proof(
     fixed: Sequence[bytes] = (),
     tag: str = "",
     new: bool = False,
+    suite: str = "",
 ) -> Proof | Check:
     """เทสต์ที่โมเดลส่งมาต้องเป็นไฟล์ใหม่ รันได้ และล้มจริงในสำเนาสะอาด
 
     doubted คือเทสต์ที่เคยถูกถามกลับไปแล้วว่าแน่ใจไหม tag คือคำที่ต้องมีในชื่อไฟล์
+    suite คือคำสั่งรันเทสต์เดิม ถ้าไม่บอกก็แก้เทสต์เดิมไม่ได้
     """
     command = field("TEST", text)
     if not command:
@@ -417,11 +464,12 @@ def _check_proof(
                 f"The {name} command is not valid:\n{syntax.output}\nGive one line that runs a "
                 "test file. If there is no such file yet, write it first.",
             )
-    if edited := box.edited():
-        return Check(False, f"Undo your changes to existing files: {', '.join(edited)}")
+    edits = _edits(lab, box, suite)
+    if isinstance(edits, Check):
+        return edits
     # ไฟล์ที่ลองเล่นระหว่างทางไม่เกี่ยว ถ้าเทสต์ต้องใช้ไฟล์พวกนั้นจริงจะรันในสำเนาสะอาดไม่ได้เอง
-    files = [name for name in box.changed() if tag in name]
-    patch = box.diff(exclude=[name for name in box.changed() if tag not in name])
+    files = [name for name in box.changed((".",), "--diff-filter=A") if tag in name]
+    patch = box.diff(exclude=[name for name in box.changed() if name not in files])
     if not patch:
         named = f" with `{tag}` in its name" if tag else ""
         return Check(
@@ -454,5 +502,33 @@ def _check_proof(
             "That test breaks before it checks anything, so it does not show a bug. Fix the test. "
             f"{next_}\n{verdict.output}",
         )
-    note = field("WHY", text) or prose(text)
-    return Proof(command, verdict.output, note, patch, tuple(files))
+    note = field("WHY", text) or prose(text) or f"`{command}` ยังล้มอยู่"
+    return Proof(command, verdict.output, note, patch, tuple(files), edits)
+
+
+def _edits(lab: Lab, box: Sandbox, suite: str) -> bytes | Check:
+    """ที่คนเขียนเทสต์แก้ในเทสต์เดิม ยอมเฉพาะเทสต์ที่คุมแบบเดิมที่ขอให้เปลี่ยน
+
+    ที่แก้แล้วต้องล้มกับโค้ดเดิมเหมือนเทสต์ใหม่ แค่เอาข้อที่ทำไม่ผ่านออกจะยังผ่านอยู่ จึงใช้ไม่ได้
+    """
+    if not (edited := box.edited()):
+        return b""
+    tests = set(old_tests(lab)) & set(box.changed((".",), "--diff-filter=M"))
+    if wrong := [name for name in edited if name not in tests]:
+        return Check(False, f"Undo your changes to existing files: {', '.join(wrong)}")
+    if not suite or not lab.check([suite]).ok:
+        return Check(False, f"Undo your changes to existing files: {', '.join(edited)}")
+    for name in edited:
+        edit = box.diff(only=[name])
+        if not re.search(rb"^-(?!--)", edit, re.MULTILINE):
+            return Check(False, f"Put what you added to {name} in a new file, and undo it there.")
+        verdict = lab.check([suite], edit)
+        if verdict.ok:
+            return Check(
+                False,
+                f"With your change to {name} the existing tests still pass on the code as it is "
+                "now, so nothing in it had to be corrected. Undo that change.",
+            )
+        if A_TYPO.search(verdict.output):
+            return Check(False, f"Your change left a mistake in {name}:\n{verdict.output}")
+    return box.diff(only=edited)

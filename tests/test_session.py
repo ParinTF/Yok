@@ -170,6 +170,38 @@ def test_a_wrong_command_is_corrected_too(image, shop, tmp_path):
     assert [event["changed"] for event in events if event["event"] == "appealed"] == [True]
 
 
+TWENTY = TEST.replace("test_ten", "test_twenty").replace("100, 10), 900", "100, 20), 1600")
+TWENTY_READY = (
+    f"20 ชิ้นลด 20%\nTEST: python -m unittest tests.test_twenty -q\nSUITE: {SUITE}\nTASK_DONE"
+)
+TIER = "s/1 - BULK_DISCOUNT/1 - (0.2 if qty >= 20 else BULK_DISCOUNT)/"
+OLD_SAYS = "tests/test_pricing.py ยังบอกว่า 20 ชิ้นต้องได้ 1800"
+
+
+def test_an_old_test_that_says_the_opposite_is_corrected(image, shop, tmp_path):
+    """คำขอที่เปลี่ยนสิ่งที่มีเทสต์คุมอยู่ ไม่มีทางผ่านทั้งเทสต์ใหม่และเทสต์เดิม"""
+    outdated = "```bash\nsed -i 's/100, 20), 1800/100, 20), 1600/' tests/test_pricing.py\n```"
+    # คนแก้ลองแก้เทสต์เดิมในเครื่องตัวเองไปแล้วด้วย ซึ่งไม่นับ และต้องไม่ขวางของที่ถูก
+    meddled = "sed -i '/1800/d' tests/test_pricing.py"
+    fixer = [
+        f"```bash\nsed -i '{TIER}' shop/pricing.py; {meddled}\n```",
+        f"ลดเพิ่มแล้ว\nDISPUTE: {OLD_SAYS}\nTASK_DONE",
+    ]
+    first, second = [TWENTY.format(more=""), TWENTY_READY], [outdated, TWENTY_READY]
+    result, asked, _ = play(shop, tmp_path / "runs", first, second, fixer=fixer)
+    assert result.winner.steps == 2 and not asked[0].edits
+    assert (
+        asked[1].files == ("tests/test_twenty.py",) and b"tests/test_pricing.py" in asked[1].edits
+    )
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "**ระวัง** แก้เทสต์เดิม `tests/test_pricing.py` ด้วย" in report and OLD_SAYS in report
+    apply(result.folder)
+    assert price(shop, 20) == 1600
+    assert "subtotal(100, 20), 1600" in (shop / "tests/test_pricing.py").read_text(encoding="utf-8")
+    done = subprocess.run([sys.executable, "-B", "-m", "unittest", "-q"], cwd=shop)
+    assert done.returncode == 0
+
+
 def test_one_racer_breaking_down_does_not_stop_the_race(image, shop, tmp_path):
     def model_for(actor):
         if actor == "fixer-1":

@@ -53,9 +53,16 @@ def lasted(seconds: float) -> str:
 
 
 def objections(result: Result) -> list[str]:
-    """เหตุผลที่คนแก้บอกว่าเทสต์เองที่ผิด คนอ่านจะได้รู้ว่าต้องเล่าอาการใหม่หรือแก้เทสต์"""
+    """ติดตรงไหนถึงทำไม่ได้ คนอ่านจะได้รู้ว่าต้องเล่าใหม่หรือแก้เทสต์"""
     reasons = dict.fromkeys(repair.objection for repair in result.repairs if repair.objection)
-    return [f"คนแก้บอกว่าเทสต์ผิด: {reason}" for reason in reasons]
+    failed = list(result.missed.values())
+    nobody = (
+        [note for note in failed[0] if all(note in notes for notes in failed)] if failed else []
+    )
+    return [
+        *(f"ไม่มีคำตอบไหนผ่าน {note}" for note in nobody[:MOST_SAMPLES]),
+        *(f"คนแก้บอกว่าเทสต์ผิด: {reason}" for reason in list(reasons)[:MOST_SAMPLES]),
+    ]
 
 
 def _crossed(result: Result) -> str:

@@ -285,7 +285,8 @@ def _handle_issue(
         tell(f"ทำไม่สำเร็จ\n\n```\n{error}\n```")
         raise
     if not url:
-        tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *objections(result)]))
+        more = "เล่าเพิ่มในนี้ได้เลยว่าต้องเป็นยังไง แล้วจะลองใหม่ให้"
+        tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *objections(result), more]))
         return ""
     doubt = " แต่ยังไม่มั่นใจ" if result.cross and not result.cross.sure else ""
     more = "ถ้ายังไม่ใช่หรืออยากได้อะไรเพิ่ม ตอบในนี้ได้เลย"
@@ -431,7 +432,10 @@ def _parser() -> argparse.ArgumentParser:
     work = argparse.ArgumentParser(add_help=False, parents=[team, crowd])
     work.add_argument("--test", default="", help="คำสั่งรันเทสต์ทั้งหมด ไม่ใส่ก็ได้ AI จะหาเอง")
     work.add_argument(
-        "--protect", nargs="*", metavar="PATH", help="ที่ที่ห้ามคนแก้แตะ ปกติคือ tests กับ test"
+        "--protect",
+        nargs="*",
+        metavar="PATH",
+        help="ที่ที่ห้ามคนแก้แตะ นอกจากเทสต์ที่มีอยู่แล้ว ปกติคือ tests กับ test",
     )
     work.add_argument("--image", help="Docker image ที่ใช้ ต้องมี bash, git และ tar")
     work.add_argument("--network", action="store_true", help="ให้คอนเทนเนอร์ต่อเน็ตได้")

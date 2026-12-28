@@ -1,13 +1,17 @@
 """กติกาของงานแก้บั๊ก: คนเขียนเทสต์ คนแก้ และตัวจับผิด รันกับ Docker จริงแต่ใช้คำตอบที่เขียนเตรียมไว้"""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from yok import demo
-from yok.agents import TOO_LATE, WHOLE_STORY, field, fields, fix, prose
-from yok.bugs import BugGoal, write_test
+from yok.agents import TOO_LATE, WHOLE_STORY, Bench, field, fields, fix, prose
+from yok.bugs import BugGoal, old_tests, write_test
+from yok.lab import Lab
+from yok.loop import Meter
 from yok.models import Scripted
+from yok.sandbox import snapshot
 
 SUITE = "python -m unittest -q"
 TEN = "python -m unittest tests.test_ten_pieces -q"
@@ -104,6 +108,65 @@ def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
     assert "1000 != 900" in proof.output and proof.note == "ใช้ 10 ชิ้น"
 
 
+def test_old_tests_are_only_corrected_where_they_forbid_what_was_asked(bench):
+    old, back = "tests/test_pricing.py", bash("git checkout yok-base -- .")
+    twenty = "python -m unittest tests.test_twenty -q"
+    ready = done(TEST=twenty, SUITE=SUITE)
+    replies = [
+        new_test("test_twenty", 1600, 20),
+        bash(f"sed -i '/1800/d' {old}"),  # เหลือฟังก์ชันเปล่า ไฟล์จึงพัง
+        ready,
+        back,
+        bash(f"sed -i 's/self.*1800)/pass/' {old}"),  # เอาข้อที่ไม่อยากทำออก
+        ready,
+        bash(f"git checkout yok-base -- {old}; echo '# ขอเพิ่ม' >> {old}"),
+        ready,
+        bash(f"rm {old}"),
+        ready,
+        back,
+        bash("sed -i 's/VAT_RATE = 0.07/VAT_RATE = 7/' shop/pricing.py"),  # เทสต์เดิมล้ม แต่ไม่ใช่เทสต์
+        ready,
+        back,
+        bash(f"sed -i 's/20), 1800/20), 1600/' {old}"),
+        done(TEST=twenty, SUITE="none"),
+        ready,
+    ]
+    proof, _ = ask(bench, replies)
+    reasons = told(bench, "tester")
+    expected = [f"left a mistake in {old}", "still pass on the code"]
+    expected += ["in a new file, and undo it there"]
+    expected += [f"existing files: {old}", "existing files: shop/pricing.py"]
+    expected += [f"existing files: {old}"]
+    assert [part in reason for part, reason in zip(expected, reasons, strict=True)] == [True] * 6
+    assert proof.files == ("tests/test_twenty.py",) and b"test_pricing" not in proof.patch
+    assert b"+        self.assertEqual(subtotal(100, 20), 1600)" in proof.edits
+
+    # คนแก้กับตัวจับผิดทำงานกับเทสต์ที่แก้แล้ว และตัวจับผิดต้องรู้ว่าอะไรถูกแก้
+    rule = "sed -i 's/1 - BULK_DISCOUNT/1 - (0.2 if qty >= 20 else BULK_DISCOUNT)/' shop/pricing.py"
+    scripts = {"fixer_1": [bash(rule), done()], "critic_1": [done(TEST="none")]}
+    work = repair(bench, proof, [twenty, SUITE], critic_rounds=1, **scripts)
+    assert work.solved and work.steps == 2
+    (begun,) = [e for e in bench.events if e.actor == "critic-1" and e.kind == "begin"]
+    assert "These tests were in the repository before" in begun.message
+    assert "-        self.assertEqual(subtotal(100, 20), 1800)" in begun.message
+
+
+def test_old_tests_are_known_by_their_place_or_their_content():
+    files = {
+        "tests/golden/bill.json": "{}",
+        "Shop.Tests/Fakes.cs": "class Clock {}",
+        "ShopTests/BillTests.cs": "  [Fact]\n  public void Adds() {}",
+        "bill/limit_test.go": "func TestLimit(t *testing.T) {}",
+        "src/bill.spec.ts": "describe('bill', () => {})",
+        "Shop.Tests/Shop.Tests.csproj": "<Project Sdk='Microsoft.NET.Sdk' />",
+        "src/ABTest.cs": "public class ABTest { }",
+        "src/latest/bill.ts": "export const test = 1",
+        "shop/pricing.py": "import unittest",
+    }
+    snapshot = SimpleNamespace(names=tuple(files), read=files.__getitem__)
+    assert old_tests(SimpleNamespace(files=snapshot)) == list(files)[:5]
+
+
 def test_person_can_ask_for_a_different_test(bench):
     wishes = iter(["ขอเป็น 11 ชิ้นด้วย", ""])
     replies = [new_test("test_ten_pieces", 900, 10), done(TEST=TEN), bash("true"), done(TEST=TEN)]
@@ -142,6 +205,25 @@ def test_fixer_cannot_pass_by_editing_the_test(bench, ten):
     assert "were dropped: tests/test_ten_pieces.py" in told(bench, "fixer-1")[0]
     assert work.solved and work.ignored == ("tests/test_ten_pieces.py",)
     assert b"tests/" not in work.patch and work.lines == 2
+
+
+def test_fixer_cannot_change_old_tests_wherever_they_are(shop, image, tmp_path):
+    (shop / "tests").rename(shop / "checks")
+    old = "checks/test_pricing.py"
+    (shop / old).write_text(
+        (shop / old).read_text(encoding="utf-8").replace("20), 1800", "10), 900"), encoding="utf-8"
+    )
+    suite = "python -m unittest checks.test_pricing -q"
+    replies = [bash(f"sed -i 's/900/1000/' {old}"), done(), RIGHT, done()]
+    events = []
+    with Lab(snapshot(shop), image) as lab:
+        table = Bench(Meter(10**9), lambda actor, kind, data: events.append((kind, data)))
+        goal = BugGoal(lab, demo.BUG, [], [suite], "ล้มอยู่")
+        work = fix(table, goal, 1, {"fixer-1": Scripted(replies)}.__getitem__)
+    refused = next(data["output"] for kind, data in events if kind == "verify" and not data["ok"])
+    assert f"were dropped: {old}" in refused
+    assert work.solved and work.ignored == (old,) and b"checks/" not in work.patch
+    assert "every other test that is already there" in dict(events)["begin"]["system"]
 
 
 def test_critic_sends_a_sloppy_fix_back(bench, ten):

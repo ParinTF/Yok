@@ -430,6 +430,10 @@ def test_teams_agree_on_names_before_they_build(image, hub, tmp_path, monkeypatc
         assert github.agreed(github.read("me/shop", 12), str(len(told(hub)))) == names
         assert "| 2 | กำลังเปิดเครื่อง |" in board and "仓库" not in board and "You can" not in board
         assert ("ใช้คูปองได้" in board) is (given == lines)
+    # แค่เปลี่ยนของที่มีอยู่ ไม่มีชื่อใหม่ให้ตกลงกัน ไม่ต้องถามซ้ำ
+    plan = Scripted(["ลดเพิ่มเมื่อครบ 20 ชิ้น\nNAME: none\nTASK_DONE"])
+    assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
+    assert "ลดเพิ่มเมื่อครบ 20 ชิ้น" in told(hub)[-1] and github.AGREED not in told(hub)[-1]
 
     # ชื่อที่คนขอบอกมาเองต้องไม่หายไป แต่เตือนแค่ครั้งเดียว
     issue["body"] = f"{body} เรียก pay(total, code)"

@@ -70,6 +70,18 @@ git tag -f yok-base > /dev/null
 {NOTE_CRLF}
 """
 
+# commit แรกคือ repo ที่ยังไม่มีใครแก้อะไร
+RESTORE = r"""
+set -e
+first=$(git rev-list --max-parents=0 yok-base)
+while IFS= read -r -d '' file || [ -n "$file" ]; do
+  rm -rf -- "$file"
+  git ls-tree -z "$first" -- "$file" | grep -qz . || continue
+  git --literal-pathspecs checkout -q "$first" -- "$file"
+done
+git add -A
+"""
+
 # เอาไฟล์ของ repo ออก เหลือแค่ของที่ติดตั้งหรือ build เพิ่ม เช่น node_modules กับ obj
 STRIP = "git ls-files -z | xargs -0 --no-run-if-empty rm -f && rm -rf .git"
 
@@ -372,9 +384,10 @@ class Sandbox:
             text += "\n[killed: ran too long or used too much memory]"
         return CommandResult(int(code), text, round(time.monotonic() - started, 2))
 
-    def diff(self, exclude: Sequence[str] = ()) -> bytes:
+    def diff(self, exclude: Sequence[str] = (), only: Sequence[str] = ()) -> bytes:
         """สิ่งที่โมเดลเปลี่ยนไปทั้งหมดเทียบกับตอนเริ่ม ถึงมันจะ commit เองก็ยังเห็น"""
-        return self._changes("--binary", paths=[".", *_except(exclude)])
+        paths = [f":(literal){path}" for path in only] or ["."]
+        return self._changes("--binary", paths=[*paths, *_except(exclude)])
 
     def lines(self, exclude: Sequence[str] = ()) -> int:
         """จำนวนบรรทัดที่เพิ่มรวมกับที่ลบ"""
@@ -395,6 +408,10 @@ class Sandbox:
 
     def apply(self, patch: bytes) -> None:
         self._exec("git", "apply", "--index", "--whitespace=nowarn", "-", stdin=patch)
+
+    def restore(self, names: Sequence[str]) -> None:
+        """ให้ไฟล์พวกนี้กลับไปเหมือนใน repo ก่อนใส่ patch อะไร ที่ไม่เคยมีก็ลบออก"""
+        self._exec("bash", "-c", RESTORE, stdin="\0".join(names).encode(errors="surrogateescape"))
 
     def put(self, files: Mapping[str, bytes]) -> None:
         """วางไฟล์ตามที่อยู่เต็มในชื่อของ root โมเดลอ่านและรันได้ แต่แก้ไม่ได้"""
@@ -425,7 +442,7 @@ class Sandbox:
 
 
 def _except(paths: Sequence[str]) -> list[str]:
-    return [f":(exclude){path}" for path in paths]
+    return [f":(exclude,literal){path}" for path in paths]
 
 
 def _docker(*args: str, stdin: bytes | None = None) -> bytes:

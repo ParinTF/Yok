@@ -8,6 +8,7 @@ import pytest
 from yok import demo, teams
 from yok.bugs import BugJob
 from yok.models import ModelError, Scripted
+from yok.report import objections
 from yok.session import JobError, apply
 
 RIGHT = "```bash\nsed -i 's/qty > BULK/qty >= BULK/' shop/pricing.py\n```"
@@ -158,6 +159,17 @@ def test_an_answer_is_not_lost_because_its_own_test_is_wrong(play):
         max_steps=2,
     )
     assert result.winner is None and events[-1]["solved"]
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "ไม่มีคำตอบไหนผ่าน เทสต์เดิมของ repo `python -m unittest -q`" in report
+
+
+def test_says_what_the_teams_were_stuck_on(play):
+    """คนที่รออยู่ต้องได้รู้ว่าติดตรงไหน ไม่ใช่แค่ว่าทำไม่ได้"""
+    result, _ = play(changes_a_rule(1), changes_a_rule(2), max_steps=2)
+    assert result.winner is None and objections(result) == [
+        "ไม่มีคำตอบไหนผ่าน เทสต์เดิมของ repo `python -m unittest -q`",
+        "คนแก้บอกว่าเทสต์ผิด: เทสต์เดิมยังบอกว่า 1800",
+    ]
 
 
 def test_a_test_that_its_own_team_calls_wrong_holds_nobody_up(play):
@@ -203,6 +215,55 @@ def test_a_team_that_got_stuck_on_its_own_wrong_test(play):
     )
     assert result.winner.actor == "team-1" and result.cross.sure and result.cross.tests == 2
     assert [(void.proof.note, void.answer) for void in result.cross.void] == [("ดู test_b", right)]
+
+
+TIER = "s/1 - BULK_DISCOUNT/1 - (0.2 if qty >= 20 else BULK_DISCOUNT)/"
+
+
+def changes_a_rule(number, *corrected):
+    """ทีมที่ลด 20% เมื่อครบ 20 ชิ้น ซึ่งขัดกับเทสต์เดิม corrected คือสิ่งที่คนเขียนเทสต์ทำเมื่อคนแก้ท้วง"""
+    tests = checks(f"test_{number}", (20, 1600))
+    fix = f"```bash\nsed -i '{TIER}' shop/pricing.py\n```"
+    cast = script(tests, fix, number)
+    cast[f"fixer-{number}"][1] = "ลดเพิ่มแล้ว\nDISPUTE: เทสต์เดิมยังบอกว่า 1800\nTASK_DONE"
+    return cast | {"again": [*corrected, tests[1]]}
+
+
+def correct(price):
+    return f"```bash\nsed -i 's/20), 1800)/20), {price}/' tests/test_pricing.py\n```"
+
+
+def test_teams_that_correct_the_same_old_test_agree(play, shop):
+    result, events = play(
+        changes_a_rule(1, correct("1600)")),
+        changes_a_rule(2, correct("2000 - 400)")),
+        changes_a_rule(3),  # คนเขียนเทสต์ไม่ยอมแก้เทสต์เดิม ทีมนี้จึงทำไม่จบ แต่คำตอบถูก
+        max_steps=2,
+    )
+    old = [e["passed"] for e in events if e["event"] == "row"][:3]
+    assert old == [[False] * 3, [True] * 3, [True] * 3]  # ของที่ยังไม่แก้ กับที่แต่ละทีมแก้
+    (void,) = [event for event in events if event["event"] == "void"]
+    assert list(void["tests"]) == [0]
+    assert result.winner.actor in ("team-1", "team-2") and result.cross.sure
+    assert (result.cross.teams, result.cross.tests, result.cross.void) == (3, 5, ())
+    patch = result.patch.decode()
+    assert patch.count("+++ b/tests/test_pricing.py") == 1 and "1800)" in patch
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "**ระวัง** แก้เทสต์เดิม `tests/test_pricing.py` ด้วย" in report
+    apply(result.folder)
+    assert "1800" not in (shop / "tests" / "test_pricing.py").read_text(encoding="utf-8")
+
+
+def test_one_team_cannot_declare_an_old_test_outdated_alone(play):
+    result, _ = play(
+        changes_a_rule(1, correct("1600)")),
+        script(checks("test_b", (10, 900)), RIGHT, 2),
+        script(checks("test_c", (10, 900)), RIGHT, 3),
+    )
+    assert result.winner.actor == "team-2" and not result.cross.sure
+    assert "tests/test_pricing.py" not in result.patch.decode()
+    against = [test.note for test in result.cross.against]
+    assert against[0].endswith("ที่ทีม 1 แก้ให้ตรงกับที่ขอ") and against[1:] == ["ดู test_1"]
 
 
 def test_one_team_alone_is_never_sure(play):

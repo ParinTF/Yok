@@ -61,7 +61,8 @@ class View:
     def _on_void(self, event: dict[str, Any]) -> None:
         for place, reason in event["tests"].items():
             note = " ".join(self._tests[place]["note"].split())
-            self.console.print(Text(f"ไม่นับ: {note}\n  คนแก้ในทีมนั้นบอกว่าเทสต์ผิด: {reason}", "dim"))
+            who = "คนแก้ในทีมนั้นบอกว่าเทสต์ผิด: " if self._tests[place]["team"] else ""
+            self.console.print(Text(f"ไม่นับ: {note}\n  {who}{reason}", "dim"))
 
     def _on_visiting(self, event: dict[str, Any]) -> None:
         self._title(f"เปิดเว็บเดิมบน {event['version']} แล้วเดินดูทุกหน้า")
@@ -162,6 +163,10 @@ class View:
         self.console.print(Text("\n" + ", ".join(proof.files), "dim"))
         lexer = Syntax.guess_lexer(proof.files[0], code) if proof.files else "text"
         self.console.print(Syntax(code, lexer, background_color="default", word_wrap=True))
+        if proof.edits:
+            self.console.print("\nแก้เทสต์เดิมด้วย เพราะมันคุมแบบเดิมที่ขอให้เปลี่ยน", style="yellow")
+            edits = proof.edits.decode(errors="replace")
+            self.console.print(Syntax(edits, "diff", background_color="default", word_wrap=True))
         self.console.print(Text("\nรันตอนนี้แล้วล้ม", "dim"))
         self._quote(proof.output)
 

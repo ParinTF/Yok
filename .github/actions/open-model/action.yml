@@ -38,11 +38,14 @@ runs:
         fi
         case "$(uname -m)" in aarch64) arch=arm64 ;; *) arch=x64 ;; esac
         mkdir -p ~/open-model && cd ~/open-model
-        curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/$BUILD/llama-$BUILD-bin-ubuntu-$arch.tar.gz" | tar -xz
+        get=(curl -fL --retry 5 --retry-all-errors --no-progress-meter)
+        "${get[@]}" -o server.tar.gz \
+          "https://github.com/ggml-org/llama.cpp/releases/download/$BUILD/llama-$BUILD-bin-ubuntu-$arch.tar.gz"
+        tar -xzf server.tar.gz
         IFS=/ read -r owner name file <<< "$MODEL"
         for part in $(seq "$(grep -oP '(?<=-of-)\d+' <<< "$file" || echo 1)"); do
           one="${file/-00001-of-/-$(printf %05d "$part")-of-}"
-          curl -fL --retry 5 --no-progress-meter -o "$(basename "$one")" \
+          "${get[@]}" -o "$(basename "$one")" \
             "https://huggingface.co/$owner/$name/resolve/$REVISION/$one?download=true" &
         done
         wait

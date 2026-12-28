@@ -208,6 +208,8 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 **A test has to fail first.** A test from the test writer or the reviewer only counts if it fails in a clean copy, in a new file, for a command that actually runs. Otherwise it is sent back with the reason. Changes a fixer makes to test files are dropped.
 
+**An old test can be out of date.** A request often changes what a test in the repository still expects, and then no code can pass both. Fixers may not touch tests, so the test writer corrects the old one, and only if the corrected test fails on the code as it was. Taking out the check that is in the way does not work, because the rest would still pass. The reviewer sees what was corrected, other teams can disagree, and the report says which file it was.
+
 **The old site is the answer key.** Nobody has to write down what each page should say. yok opens the old version twice, at different times of the same day. Whatever differs between the two, such as clocks and random tokens, is left out. Everything else has to match, including the rows saved in the database.
 
 **The reviewer needs evidence too.** For a bug it has to bring a test that fails. For an upgrade it has to name a request, which yok sends to both versions. In the demo it reads the code and finds an API that yok had not found by itself.

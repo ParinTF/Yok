@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import bugs
-from .agents import TOO_LATE, Dispute, ModelFor, Proof, Repair, prose, show
+from .agents import TOO_LATE, Dispute, ModelFor, Proof, Repair, prose, show, touched
 from .bugs import TEST_FILE, BugJob
 from .lab import Lab
 from .loop import Usage
@@ -44,6 +44,8 @@ class Attempt:
     finished: bool = True  # ผ่านเทสต์และตัวจับผิดของทีมเองแล้ว ไม่ได้หมดเวลาก่อน
     refused: Mapping[str, str] = field(default_factory=dict)  # คำสั่งของเทสต์ที่คนแก้บอกว่าผิด
     suite: str = ""
+    edits: bytes = b""  # ที่ทีมนี้แก้ในเทสต์เดิม เพราะมันคุมแบบเดิมที่ขอให้เปลี่ยน
+    objection: str = ""  # เหตุผลที่คนแก้บอกว่าเทสต์ผิด ซึ่งยังตกลงกันไม่ได้จนหมดเวลา
     summary: str = ""
     steps: int = 0
     seconds: float = 0
@@ -65,7 +67,7 @@ class Attempt:
 class Row:
     """เทสต์หนึ่งอันกับผลของทุกคำตอบ None คือสอบไม่ได้"""
 
-    team: int  # 0 คือเทสต์เดิมของ repo
+    team: int  # 0 คือเทสต์เดิมของ repo ซึ่ง test.patch คือที่บางทีมแก้ให้ตรงกับที่ขอ
     test: Proof
     passed: tuple[bool | None, ...]
 
@@ -159,8 +161,11 @@ def read(folder: Path, number: int) -> Attempt | None:
         for command in event["commands"]
         if event["answer"] != TOO_LATE
     }
-    if tests and not finished and "appeal" in seen:  # ทำให้เทสต์ของทีมเองผ่านไม่ได้ และเคยบอกว่ามันผิด
-        refused.setdefault(tests[0].command, seen["appeal"][-1]["answer"])
+    objection = seen["appeal"][-1]["answer"] if "appeal" in seen and not finished else ""
+    if tests and objection:  # ทำให้เทสต์ของทีมเองผ่านไม่ได้ และเคยบอกว่ามันผิด
+        refused.setdefault(tests[0].command, objection)
+    if objection and seen.get("appealed", [{}])[-1].get("changed"):
+        objection = ""  # เรื่องนั้นแก้ให้แล้ว ไม่ใช่สิ่งที่ยังติดอยู่
     if not fix and "claim" in seen:
         # หมดเวลาก่อน หรือไม่ผ่านเทสต์ของทีมเอง ซึ่งเทสต์นั้นก็ผิดได้ จึงให้เทสต์ของทุกทีมช่วยกันตัดสิน
         fix = seen["claim"][-1]["patch"]
@@ -175,6 +180,8 @@ def read(folder: Path, number: int) -> Attempt | None:
         finished=finished,
         refused=refused,
         suite=next((event["command"] for event in seen.get("suite", []) if event["ok"]), ""),
+        edits=accepted[-1].get("edits", "").encode() if accepted else b"",
+        objection=objection,
         summary=finish.get("summary") or prose(closing),
         steps=len(replies),
         seconds=trace[-1]["t"],
@@ -189,10 +196,17 @@ def _proof(event: dict[str, Any]) -> Proof:
 
 def _tests(attempts: Sequence[Attempt]) -> list[tuple[int, Proof]]:
     """เทสต์ทุกอันที่จะใช้สอบ บอกด้วยว่าของทีมไหน"""
-    # แต่ละทีมหาคำสั่งรันเทสต์เดิมเอง ที่ต่างกันแค่ python กับ python3 คืออันเดียวกัน
-    suites = {re.sub(r"^python3\b", "python", a.suite): a.suite for a in attempts if a.suite}
+    suites: dict[tuple[str, bytes], Proof] = {}
+    for attempt in attempts:
+        # ต่อให้ทีมนี้แก้เทสต์เดิม ก็ยังต้องสอบกับของที่ไม่ได้แก้ด้วย ทีมอื่นอาจไม่เห็นว่าต้องแก้
+        for edits in dict.fromkeys([b"", attempt.edits]) if attempt.suite else ():
+            whose = f" ที่ทีม {attempt.number} แก้ให้ตรงกับที่ขอ" if edits else ""
+            note = f"เทสต์เดิมของ repo `{attempt.suite}`{whose}"
+            # แต่ละทีมหาคำสั่งรันเทสต์เดิมเอง ที่ต่างกันแค่ python กับ python3 คืออันเดียวกัน
+            key = re.sub(r"^python3\b", "python", attempt.suite), edits
+            suites.setdefault(key, Proof(attempt.suite, "", note, edits, tuple(touched(edits))))
     return [
-        *((0, Proof(suite, "", f"เทสต์เดิมของ repo `{suite}`")) for suite in suites.values()),
+        *((0, suite) for suite in suites.values()),
         *((attempt.number, test) for attempt in attempts for test in attempt.tests),
     ]
 
@@ -220,6 +234,25 @@ def cross(
     return rows
 
 
+def _counted(rows: Sequence[Row]) -> list[Row]:
+    """แถวที่ใช้ตัดสินว่าใครถูก เทสต์เดิมนับด้วยเมื่อแต่ละทีมเห็นไม่ตรงกันว่ามันต้องแก้ไหม"""
+    contested = any(row.test.patch for row in rows if not row.team)
+    return [row for row in rows if row.team or contested]
+
+
+def _corrections(rows: Sequence[Row], place: int, own: bytes) -> bytes | None:
+    """ที่ต้องแก้ในเทสต์เดิมเพื่อให้คำตอบนี้ผ่าน ไม่ต้องแก้ดีที่สุด รองลงมาคือแบบของทีมเอง
+
+    None คือไม่ผ่านไม่ว่าแบบไหน แปลว่าทำของเดิมพัง
+    """
+    ways: dict[bytes, bool] = {}
+    for row in rows:
+        if not row.team:
+            ways[row.test.patch] = ways.get(row.test.patch, True) and row.passed[place] is True
+    passed = [edits for edits, good in ways.items() if good] if ways else [b""]
+    return min(passed, key=lambda edits: (edits != b"", edits != own), default=None)
+
+
 def _choose(able: Sequence[Attempt], rows: Sequence[Row]) -> tuple[int, tuple[str, ...]] | None:
     """เลือกหนึ่งคำตอบ พร้อมไฟล์ที่คำตอบอื่นเห็นว่าต้องแก้ด้วยแต่คำตอบนี้ไม่ได้แก้
 
@@ -227,10 +260,10 @@ def _choose(able: Sequence[Attempt], rows: Sequence[Row]) -> tuple[int, tuple[st
     ผิดอยู่ทีมเดียวผ่านเทสต์ของตัวเองเสมอ ถ้านับแค่เทสต์ที่ผ่านมันจะชนะ วิธีนี้มาจาก CodeT (Chen และคณะ 2022)
     """
     groups: dict[tuple[bool, ...], list[int]] = {}
-    for place in range(len(able)):
-        suites = [row.passed[place] for row in rows if not row.team]
-        passed = tuple(row.passed[place] is True for row in rows if row.team)
-        if all(suites) and any(passed):  # ทำของเดิมพัง หรือไม่ผ่านเทสต์ของใครเลย ไม่ใช่คำตอบ
+    for place, one in enumerate(able):
+        works = any(row.passed[place] for row in rows if row.team)
+        if works and _corrections(rows, place, one.edits) is not None:
+            passed = tuple(row.passed[place] is True for row in _counted(rows))
             groups.setdefault(passed, []).append(place)
     if not groups:
         return None
@@ -275,10 +308,17 @@ def _settle(job: BugJob, run_: Run, lab: Lab, folders: dict[int, Path]) -> Resul
         for place, row in enumerate(rows)
         if row.test.command in refused.get(row.team, {}) and True not in row.passed
     }
-    if void:
-        reasons = {place: dispute.answer for place, dispute in void.items()}
+    reasons = {place: dispute.answer for place, dispute in void.items()}
+    if any(row.test.patch for row in rows if not row.team):
+        # ทุกทีมเห็นตรงกันว่าเทสต์เดิมล้าสมัย ของที่ยังไม่ได้แก้จึงไม่ต้องถ่วงใคร
+        reasons |= {
+            place: "ทุกคำตอบเปลี่ยนสิ่งที่มันคุมอยู่ตามที่ขอ"
+            for place, row in enumerate(rows)
+            if not row.team and not row.test.patch and True not in row.passed
+        }
+    if reasons:
         run_.record("job", "void", {"tests": reasons})
-        rows = [row for place, row in enumerate(rows) if place not in void]
+        rows = [row for place, row in enumerate(rows) if place not in reasons]
     repairs = [_repair(attempt) for attempt in attempts]
     missed = {
         _actor(attempt): [row.test.note for row in rows if row.passed[place] is False]
@@ -290,9 +330,9 @@ def _settle(job: BugJob, run_: Run, lab: Lab, folders: dict[int, Path]) -> Resul
         doubts = [f"ทีมอื่นแก้ `{file}` ด้วย แต่คำตอบนี้ไม่ได้แตะ" for file in beyond]
         if not able[best].finished:
             doubts.append("ทีมที่ทำคำตอบนี้ยังตรวจไม่จบ")
-        theirs = [row for row in rows if row.team]
+        theirs = _counted(rows)
         exam = Cross(
-            teams=len({row.team for row in theirs}),
+            teams=len({row.team for row in theirs if row.team}),
             tests=len(theirs),
             passed=sum(row.passed[best] is True for row in theirs),
             against=tuple(row.test for row in rows if row.passed[best] is False),
@@ -332,6 +372,7 @@ def _repair(attempt: Attempt) -> Repair:
         patch=attempt.fix,
         lines=attempt.lines,
         summary=attempt.summary,
+        objection=attempt.objection,
     )
 
 
@@ -340,11 +381,12 @@ def _finish(
 ) -> tuple[list[Proof], bytes, list[str]]:
     """คำตอบที่เลือกพร้อมเทสต์ที่ควรเก็บไว้ใน repo คือของทีมเอง กับของทีมอื่นที่จับที่ผิดซึ่งของทีมเองจับไม่ได้"""
     suite = [winner.suite] if winner.suite else []
+    edits = _corrections(rows, best, winner.edits) or b""
 
     def whole(tests: Sequence[Proof]) -> bytes | None:
         """รวมเป็น patch เดียว None ถ้าเทสต์อยู่ด้วยกันไม่ได้ เช่น ตั้งชื่อฟังก์ชันซ้ำกัน"""
         try:
-            patch = lab.combine(winner.fix, *(test.patch for test in tests))
+            patch = lab.combine(winner.fix, edits, *(test.patch for test in tests))
         except SandboxError:
             return None
         return patch if lab.check([*(test.command for test in tests), *suite], patch).ok else None
@@ -363,6 +405,7 @@ def _finish(
     files = ", ".join(f"`{name}`" for test in kept for name in test.files)
     evidence = [f"เพิ่มเทสต์ {files}"] if files else []
     evidence += [f"`{command}` ผ่านในสำเนาสะอาดของ repo" for command in suite]
+    evidence += bugs.corrected(edits)
     if not suite:
         evidence.append(f"{CAREFUL} ไม่มีเทสต์เดิมที่ใช้ได้ เลยยืนยันไม่ได้ว่าส่วนอื่นไม่พังไปด้วย")
     return kept, patch, evidence

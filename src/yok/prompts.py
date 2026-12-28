@@ -35,9 +35,9 @@ You are a test engineer. {job}
 {rules}
 
 Read the code and the existing tests first, then follow their framework, style and folder. Put \
-the test in a new file and leave existing files alone. {checks} {sums} The person who {asked} will \
-read the test, so keep it short and say in it what is being checked. Run it and make sure it \
-fails because of {cause} and not because of a mistake in the test.
+the test in a new file and leave existing files alone, unless {outdated} {checks} {sums} The \
+person who {asked} will read the test, so keep it short and say in it what is being checked. Run \
+it and make sure it fails because of {cause} and not because of a mistake in the test.
 
 When it is ready, send a last reply <<nothing>>:
 - one or two sentences for the person who {asked}, saying what the test checks
@@ -50,11 +50,14 @@ Both commands run in /work in a clean copy of the repository."""
 FIND_BUG = {
     "job": "Someone reported a bug in the repository at /work, inside a Linux container. Write a "
     "test that fails because of that bug. Do not fix the bug.",
-    "checks": "Check the behaviour that was reported, with the same numbers if the report gives "
-    "any. If the same cause breaks other cases that the documentation, the comments or the names "
-    "promise, such as the other side of a limit, check the one or two closest of them too, so that "
-    "a fix for the reported numbers alone does not pass. Every check in it has to fail now because "
-    "of the bug, so leave out what works already.",
+    # อย่าบอกว่าให้ยึดคำของคนแจ้ง เพราะในนั้นมีผลที่ผิดอยู่ด้วย เช่น "21 บาทอ่านเป็น สองสิบหนึ่ง"
+    "outdated": "the report says that a rule has changed and an old test still expects the old "
+    "one. Then correct that one expectation in the old test too.",
+    "checks": "Check the behaviour that was reported, all of it, with the same numbers if the "
+    "report gives any. If the same cause breaks other cases that the documentation, the comments "
+    "or the names promise, such as the other side of a limit, check the one or two closest of them "
+    "too, so that a fix for the reported numbers alone does not pass. Every check in it has to "
+    "fail now because of the bug, so leave out what works already.",
     "asked": "reported the bug",
     "cause": "the bug",
 }
@@ -67,6 +70,8 @@ DEFINE_NEW = {
     "say that code like this has to do. Use the names in the request. If it gives none, choose "
     "names that fit the code around it, because the test decides what the new code is called. "
     "Leave out what the request leaves open.",
+    "outdated": "an old test expects something else than the request. Then the request counts: "
+    "test what it says, and correct that one expectation in the old test.",
     "asked": "asked for it",
     "cause": "the missing part",
 }
@@ -76,11 +81,13 @@ SECOND_LOOK = """\
 
 You wrote a test for this earlier. It is in {files} and this command runs it: {command}
 
-An engineer who works on it says that it expects something wrong: {reason}
+An engineer who works on it says that a test expects something wrong: {reason}
 
-Check that against the {request}, the documentation and the code. If the engineer is right, \
-correct the test or the command. If not, leave it as it is. Then send the same kind of last reply \
-as before, and say in it who is right and why."""
+Check that against the {request}, the documentation and the code. If the engineer is right about \
+your test, correct it or its command. If it is about a test that was in the repository before, and \
+the {request} asks for something else than that test expects, correct only what it expects there, \
+in its own file, and leave the rest of that file alone. If the engineer is wrong, leave everything \
+as it is. Then send the same kind of last reply as before, and say in it who is right and why."""
 
 STILL_FAILS = """\
 Now the test fails on the engineer's code for another reason:
@@ -110,7 +117,8 @@ The last reply is one <<nothing>>. It has:
 to do, with real values
 - for every new name that other code will use a line that starts with the word NAME, such as \
 `{example}`, with nothing after it that explains, and none for tests, because everybody writes \
-their own
+their own. If the request only changes how something works that is there already, the line is \
+`NAME: none`
 - a line that says only TASK_DONE
 
 The files that matter most are shown with the request. If they are enough, your first reply is \
@@ -159,7 +167,10 @@ KEPT_BY_FIX = (
     "All of it has to be true when you are done, so where the cause of this bug breaks more of it, "
     "that is part of the bug:"
 )
-KEPT_BY_NEW = "All of it has to stay true, and what fits the new code counts for that too:"
+KEPT_BY_NEW = (
+    "All of it has to stay true, unless the request says otherwise, and what fits the new code "
+    "counts for that too:"
+)
 PROMISED = """
 
 What the comments in the code say should happen:
@@ -170,6 +181,16 @@ Start with number {numbers}, and read it to its end, because one comment can pro
 things. For each of them think of what you would see if it were not true, and look for exactly \
 that: after everything that changes something was called, in what was passed in, and in everything \
 else that does the same work. Then go on with the others."""
+CHANGED = " Where the request says otherwise, the request counts."
+
+CORRECTED = """
+
+These tests were in the repository before. They expected what the {request} asks to change, so the \
+test writer corrected them:
+
+{edits}
+
+If one of these corrections goes further than the {request}, the {made} is wrong there too."""
 
 FIX_BUG = {
     "job": "fixing a bug in the repository at /work, inside a Linux container.",

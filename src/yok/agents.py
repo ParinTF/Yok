@@ -57,6 +57,7 @@ class Proof:
     note: str  # คำอธิบายให้คนอ่าน
     patch: bytes = b""  # ไฟล์เทสต์ที่เพิ่ม ถ้ามี
     files: tuple[str, ...] = ()
+    edits: bytes = b""  # ที่แก้ในเทสต์เดิม เพราะมันคุมแบบเดิมที่ขอให้เปลี่ยน
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,10 @@ class Goal(ABC):
 
     def __init__(self, lab: Lab) -> None:
         self.lab = lab
+
+    def guards(self, name: str) -> bool:
+        """ห้ามคนแก้แตะไฟล์นี้ไหม"""
+        return any(f"{name}/".startswith(f"{path.rstrip('/')}/") for path in self.off_limits)
 
     @abstractmethod
     def assignment(self, number: int, reviewed: bool) -> tuple[str, str]:
@@ -220,10 +225,15 @@ def fix(
 
     with goal.lab.box(*goal.base) as box:
 
+        def dropped() -> list[str]:
+            """ไฟล์ที่คนแก้แตะแล้วไม่นับ"""
+            return [name for name in box.changed() if goal.guards(name)]
+
         def verify(text: str) -> Check:
             nonlocal rounds, reviewed, objection
-            patch = box.diff(exclude=[*goal.off_limits, *given()])
-            ignored = tuple(name for name in box.changed(goal.off_limits) if name not in given())
+            guarded = dropped()
+            patch = box.diff(exclude=[*guarded, *given()])
+            ignored = tuple(name for name in guarded if name not in given())
             if text:  # เก็บไว้ดูว่าตอนที่มันบอกว่าเสร็จ งานหน้าตาเป็นยังไง
                 bench.record(actor, "claim", {"patch": patch.decode(errors="replace")})
             settled = [dispute.proof for dispute in disputes]
@@ -247,8 +257,8 @@ def fix(
             settles = finding.failed and finding.debatable and answer and known
             if not finding.ok and not settles:
                 shown.update(case.command for case in finding.failed)
-                dropped = f"\nEdits to these files were dropped: {', '.join(ignored)}"
-                output = finding.output + (dropped if ignored else "")
+                told = f"\nEdits to these files were dropped: {', '.join(ignored)}"
+                output = finding.output + (told if ignored else "")
                 return Check(False, output, patch, ignored)
             if finding.failed:
                 leave(finding.failed, answer)
@@ -270,7 +280,7 @@ def fix(
 
         system, task = goal.assignment(number, critic_rounds > 0)
         outcome = work(bench, actor, model, task, system, box, verify, bench.max_steps, goal.about)
-        lines = box.lines(exclude=[*goal.off_limits, *given()])
+        lines = box.lines(exclude=[*dropped(), *given()])
 
     repair = Repair(
         actor=actor,
@@ -354,13 +364,14 @@ def touched(patch: bytes) -> list[str]:
 
 
 def show(proof: Proof) -> dict[str, Any]:
-    return {
+    shown = {
         "note": proof.note,
         "command": proof.command,
         "files": list(proof.files),
         "output": proof.output,
         "patch": proof.patch.decode(errors="replace"),
     }
+    return shown | ({"edits": proof.edits.decode(errors="replace")} if proof.edits else {})
 
 
 def _look(box: Sandbox, about: Sequence[str]) -> str:

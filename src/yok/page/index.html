@@ -1100,9 +1100,12 @@
       /* คำตอบที่เลือกผ่านเทสต์ของทุกทีมไหม */
       function verdict({ teams: exam, rows, finish, void: ignored }) {
         const place = exam.able.indexOf(numberOf(finish.winner));
-        const asked = rows.filter((row) => exam.tests[row.test].team && !ignored?.tests[row.test]);
+        // เทสต์เดิมนับด้วยเมื่อมีทีมที่เห็นว่ามันล้าสมัยแล้ว
+        const outdated = exam.tests.some((test) => !test.team && test.patch);
+        const counts = (index) => (exam.tests[index].team || outdated) && !ignored?.tests[index];
+        const asked = rows.filter((row) => counts(row.test));
         const passed = asked.filter((row) => row.passed[place]).length;
-        const writers = new Set(asked.map((row) => exam.tests[row.test].team)).size;
+        const writers = new Set(asked.map((row) => exam.tests[row.test].team).filter(Boolean)).size;
         if (finish.sure) return [`มั่นใจ ผ่านเทสต์ทั้ง ${asked.length} อันที่ ${writers} ทีมเขียน`];
         if (writers < 2) return ["ยัง เพราะมีเทสต์ของทีมเดียว ไม่มีใครช่วยยืนยัน", "warn"];
         if (passed === asked.length && finish.doubts?.length)
@@ -1177,11 +1180,11 @@
           const whose = test.team
             ? el("span", { className: `whose ${copyOf(test.team)}` }, `ทีม ${test.team}`)
             : null;
-          const shown = test.patch && fold(`test/${index}`, "ดูเทสต์", diff(test.patch, true));
+          const own = Boolean(test.team);
+          const shown = test.patch && fold(`test/${index}`, own ? "ดูเทสต์" : "ดูที่แก้", diff(test.patch, own));
           const reason = state.void?.tests[index];
-          const ignored =
-            reason &&
-            el("p", { className: "why" }, "ไม่นับ เพราะไม่มีใครผ่าน และคนแก้ในทีมนี้บอกว่าเทสต์ผิด: ", rich(reason));
+          const why = own ? "ไม่มีใครผ่าน และคนแก้ในทีมนี้บอกว่าเทสต์ผิด: " : "";
+          const ignored = reason && el("p", { className: "why" }, `ไม่นับ เพราะ${why}`, rich(reason));
           const look = reason ? "ignored" : passed?.every((ok) => ok) ? "agreed" : "";
           const row = el("tr", { className: look }, cells);
           row.append(el("td", {}, el("div", { className: "note" }, whose, rich(test.note)), ignored, shown));
@@ -1311,6 +1314,10 @@
               fold(`proof/${proof.t}`, "ผลตอนยังไม่แก้", el("pre", {}, proof.output)),
             ),
           );
+          if (proof.edits) {
+            const why = "ของเดิมคุมแบบที่ขอให้เปลี่ยน ดูว่าเปลี่ยนเท่าที่ตั้งใจ";
+            parts.push(el("div", {}, el("h2", {}, "เทสต์เดิมที่แก้ตาม"), el("p", {}, why), diff(proof.edits)));
+          }
         }
         const reviewed = teams().length ? [lane] : [...state.lanes.values()];
         const caught = reviewed.flatMap((lane) => lane.events.filter((event) => event.event === "caught"));
