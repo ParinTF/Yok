@@ -1,0 +1,41 @@
+// Package delivery คำนวณวันส่งของ
+package delivery
+
+import "time"
+
+// Calendar คือวันหยุดของบริษัท นอกจากเสาร์อาทิตย์
+//
+// วันหยุดนับเป็นวันตามปฏิทินของร้าน เวลาที่ถามมาเป็นกี่โมงก็ได้ ผลต้องเหมือนกันทั้งวัน
+type Calendar struct {
+	holidays map[time.Time]bool
+}
+
+// NewCalendar รับวันหยุดแบบ "2026-12-31"
+func NewCalendar(zone *time.Location, days ...string) (*Calendar, error) {
+	holidays := map[time.Time]bool{}
+	for _, day := range days {
+		date, err := time.ParseInLocation(time.DateOnly, day, zone)
+		if err != nil {
+			return nil, err
+		}
+		holidays[date] = true
+	}
+	return &Calendar{holidays}, nil
+}
+
+func (c *Calendar) works(day time.Time) bool {
+	weekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
+	return !weekend && !c.holidays[day]
+}
+
+// Due คืนวันส่งของ นับจากวันสั่งไปอีก n วันทำการ เวลาในวันนั้นเท่ากับเวลาที่สั่ง
+func (c *Calendar) Due(ordered time.Time, n int) time.Time {
+	day := ordered
+	for n > 0 {
+		day = day.AddDate(0, 0, 1)
+		if c.works(day) {
+			n--
+		}
+	}
+	return day
+}

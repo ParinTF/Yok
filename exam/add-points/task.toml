@@ -1,0 +1,11 @@
+# repo นี้มีกติกาว่าเลขสมาชิกมีขีดหรือไม่มีก็คือคนเดียวกัน ซึ่งคนขอไม่ได้พูดถึง
+kind = "add"
+repo = "repo"
+ask = """
+อยากมีแต้มสะสม ทำคลาส PointsBook ใน Loyalty/PointsBook.cs
+- Earn(string member, decimal paid, DateOnly day) จ่ายทุก 25 บาทได้ 1 แต้ม เศษไม่นับ คืนแต้มที่ได้
+- Balance(string member, DateOnly day) แต้มที่ใช้ได้ในวันนั้น แต้มใช้ได้ถึงวันที่ 365 หลังวันที่ได้มา
+- Redeem(string member, int points, DateOnly day) ใช้แต้ม คืนส่วนลดเป็นบาท 10 แต้มเป็น 1 บาท
+  ใช้แต้มที่จะหมดอายุก่อนไปก่อน ถ้าแต้มไม่พอให้ InvalidOperationException และแต้มต้องไม่หาย
+"""
+hidden = "dotnet test"

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Till/Till.csproj" />
+  <Project Path="Till.Tests/Till.Tests.csproj" />
+</Solution>

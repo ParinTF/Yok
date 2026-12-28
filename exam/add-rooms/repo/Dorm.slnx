@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Dorm/Dorm.csproj" />
+  <Project Path="Dorm.Tests/Dorm.Tests.csproj" />
+</Solution>

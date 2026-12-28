@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Club/Club.csproj" />
+  <Project Path="Club.Tests/Club.Tests.csproj" />
+</Solution>

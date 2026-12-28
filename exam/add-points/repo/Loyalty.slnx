@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Loyalty/Loyalty.csproj" />
+  <Project Path="Loyalty.Tests/Loyalty.Tests.csproj" />
+</Solution>

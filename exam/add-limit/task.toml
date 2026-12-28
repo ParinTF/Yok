@@ -1,0 +1,9 @@
+# repo นี้มีกติกาว่าเบอร์ต้องผ่าน Clean ก่อนใช้เป็นคีย์ ซึ่งคนขอไม่ได้พูดถึง
+kind = "add"
+repo = "repo"
+ask = """
+อยากจำกัดจำนวนครั้งที่ขอ OTP ทำในไฟล์ limit.go เป็น NewLimiter(max int, window time.Duration) *Limiter
+มีเมธอด Allow(phone string, now time.Time) bool เบอร์เดียวกันขอได้ไม่เกิน max ครั้งในช่วงเวลา window ใดๆ
+ครั้งที่ไม่ให้ผ่านไม่นับ พอครบ window นับจากครั้งแรกพอดีก็ขอใหม่ได้ เรียกพร้อมกันจากหลาย goroutine ได้
+"""
+hidden = "go test ./..."

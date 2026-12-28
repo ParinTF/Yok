@@ -1,0 +1,5 @@
+# อีเมลเทียบกันแบบตัวต่อตัว ถ้าแก้แค่ตอนค้น คนเดิมก็ยังสมัครซ้ำและถูกเชิญซ้ำได้
+kind = "bug"
+repo = "repo"
+ask = "สมัครด้วย Somchai@example.com แล้วเข้าระบบด้วย somchai@example.com บอกว่าไม่มีสมาชิกคนนี้"
+hidden = "dotnet test"

@@ -1,0 +1,9 @@
+# เลขห้องเก็บเป็นข้อความ เรียงแบบข้อความแล้ว 1002 จะมาก่อน 99 และคนขอไม่ได้พูดถึงห้องที่ปิดซ่อม
+kind = "add"
+repo = "repo"
+ask = """
+อยากหาห้องว่าง ทำเมธอด Free(DateOnly from, DateOnly to) ใน Board
+คืนเลขห้องที่ว่างตลอดช่วงนั้นเป็น IReadOnlyList<string> เรียงตามเลขห้องจากน้อยไปมาก
+ถ้า to ไม่ได้อยู่หลัง from ให้ ArgumentException
+"""
+hidden = "dotnet test"
