@@ -1,0 +1,31 @@
+@page
+@model NewModel
+@{
+    ViewData["Title"] = "ยื่นใบลา";
+}
+<form method="post">
+    <p>
+        <label asp-for="EmployeeId"></label>
+        <select asp-for="EmployeeId" asp-items="Model.Employees"></select>
+    </p>
+    <p>
+        <label asp-for="Kind"></label>
+        <select asp-for="Kind" asp-items="Model.Kinds"></select>
+    </p>
+    <p>
+        <label asp-for="FirstDay"></label>
+        <input asp-for="FirstDay" />
+        <span asp-validation-for="FirstDay"></span>
+    </p>
+    <p>
+        <label asp-for="Days"></label>
+        <input asp-for="Days" />
+        <span asp-validation-for="Days"></span>
+    </p>
+    <p>
+        <label asp-for="Reason"></label>
+        <input asp-for="Reason" />
+        <span asp-validation-for="Reason"></span>
+    </p>
+    <button>ส่งใบลา</button>
+</form>

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="th">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] - ใบลา</title>
+    <link rel="stylesheet" href="~/site.css" asp-append-version="true" />
+</head>
+<body>
+    <nav><a asp-page="/Index">ใบลาทั้งหมด</a> <a asp-page="/New">ยื่นใบลา</a> <a asp-page="/People">พนักงาน</a></nav>
+    <h1>@ViewData["Title"]</h1>
+    @RenderBody()
+</body>
+</html>

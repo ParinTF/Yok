@@ -14,6 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .databases import Databases
+from .sql import SqlError
+
 WORK = Path("/work")
 SCRATCH = Path("/tmp/yok")
 START_LIMIT = 90  # วินาทีที่รอให้เว็บเปิดขึ้น
@@ -69,6 +72,7 @@ class App:
         (self.folder / "home").mkdir()
         self.log = self.folder / "log.txt"
         self.port = _free_port()
+        self.data = Databases(site["sql"], self.folder.name) if site.get("sql") else None
         env = {name: value for name, value in os.environ.items() if "proxy" not in name.lower()}
         env.update(
             HOME=str(self.folder / "home"),
@@ -78,6 +82,12 @@ class App:
             **_fixed_clock(clock),
         )
         env.update(site["env"])
+        if self.data:
+            try:
+                self.data.adopt(self.folder / "site")
+                env.update({name: self.data.point(value) for name, value in site["env"].items()})
+            except (OSError, SqlError) as error:
+                raise SiteError(f"The database could not be prepared:\n{error}") from None
         with self.log.open("wb") as log:
             self._process = subprocess.Popen(
                 ["dotnet", program(site["project"]).name],
@@ -120,6 +130,8 @@ class App:
     def close(self) -> None:
         self._process.kill()
         self._process.wait()
+        if self.data:
+            self.data.drop()
         shutil.rmtree(self.folder, ignore_errors=True)
 
 

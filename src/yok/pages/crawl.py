@@ -1,4 +1,4 @@
-"""เดินดูทั้งเว็บเอง: ตามทุกลิงก์จากหน้าแรก แล้วลองส่งทุกฟอร์มที่เจอ"""
+"""เดินดูทั้งเว็บเอง: ตามทุกลิงก์จากหน้าแรก ลองส่งทุกฟอร์มที่เจอ แล้วลองทางเข้าที่เดาไว้จากโค้ด"""
 
 from __future__ import annotations
 
@@ -17,28 +17,45 @@ SAME_SHAPE = 3  # /Items/1 /Items/2 /Items/3 พอแล้ว ไม่ต้�
 LEAVE = re.compile(r"log-?(out|off)|sign-?out", re.IGNORECASE)
 
 
-def crawl(browser: Browser, first: Sequence[str] = ()) -> tuple[list[dict[str, Any]], bool]:
-    """คืนทุกคำขอที่ส่งพร้อมคำตอบ เรียงตามลำดับจะได้ส่งซ้ำแบบเดิมได้ และบอกว่าดูครบไหม"""
+def crawl(
+    browser: Browser, first: Sequence[str] = (), guesses: Sequence[str] = ()
+) -> tuple[list[dict[str, Any]], bool]:
+    """คืนทุกคำขอที่ส่งพร้อมคำตอบ เรียงตามลำดับจะได้ส่งซ้ำแบบเดิมได้ และบอกว่าดูครบไหม
+
+    guesses คือคำขอที่อาจไม่มีจริง ลองหลังจากส่งฟอร์มแล้ว API จะได้มีข้อมูลที่เพิ่งบันทึกให้ดูด้วย
+    """
     pages: list[dict[str, Any]] = []
     until = time.monotonic() + MOST_SECONDS
     # ดูให้หมดก่อน แล้วค่อยกดส่งอะไร ส่วนการออกจากระบบไว้ท้ายสุด
     looks, sends, leaves = deque([*first, "GET /"]), deque(), deque()
+    maybe = deque(guess for guess in guesses if not LEAVE.search(guess))
     asked = set(looks)
     shapes: dict[str, int] = {}
 
-    def add(queue: deque[str], request: str) -> None:
+    def is_new(request: str) -> bool:
+        """ยังไม่เคยขอ และยังไม่ได้ดูหน้าแบบเดียวกันมาพอแล้ว"""
         shape = _shape(request)
         if request in asked or shapes.get(shape, 0) == SAME_SHAPE:
-            return
+            return False
         asked.add(request)
         shapes[shape] = shapes.get(shape, 0) + 1
-        (leaves if LEAVE.search(request) else queue).append(request)
+        return True
 
-    while looks or sends or leaves:
+    def add(queue: deque[str], request: str) -> None:
+        if is_new(request):
+            (leaves if LEAVE.search(request) else queue).append(request)
+
+    while looks or sends or maybe or leaves:
         if len(pages) == MOST_REQUESTS or time.monotonic() > until:
             return pages, False
-        request = (looks or sends or leaves).popleft()
-        pages.append({"request": request, **browser.visit(request)})
+        guessed = maybe and not looks and not sends
+        request = (looks or sends or maybe or leaves).popleft()
+        if guessed and not is_new(request):
+            continue
+        answer = browser.visit(request)
+        if guessed and not 0 < answer["status"] < 400:  # ไม่มีจริง หรือขาดอะไรที่หน้านี้ต้องใช้
+            continue
+        pages.append({"request": request, **answer})
         page = browser.page
         if not page:
             continue
@@ -49,7 +66,7 @@ def crawl(browser: Browser, first: Sequence[str] = ()) -> tuple[list[dict[str, A
             if path := local(page.path, form.action or page.path):
                 for changes in ((), form.blanks()):
                     query = _fields(form.values(changes))
-                    add(looks, f"GET {path.partition('?')[0]}?{query}")
+                    add(looks, f"GET {path.partition('?')[0]}" + (f"?{query}" if query else ""))
         for number, form in enumerate(page.forms, 1):
             # ฟอร์มเดียวกันที่โผล่ในหลายหน้า เช่น ช่องสมัครรับข่าวท้ายเว็บ ลองครั้งเดียวพอ
             names = "&".join(sorted({field.name for field in form.fields}))

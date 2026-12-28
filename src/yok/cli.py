@@ -17,6 +17,7 @@ from rich.text import Text
 from . import bugs, demo, demo_upgrade, github, models, session, upgrade, web
 from .agents import ModelFor, Proof
 from .sandbox import SandboxError
+from .sqlserver import TERMS
 from .view import View
 
 BEAST = 3
@@ -87,6 +88,8 @@ def _upgrade(args: argparse.Namespace, console: Console) -> int:
         env=tuple(_pair(setting) for setting in args.env),
         allowed=tuple(f"{host}:443" for host in args.allow),
         setup=args.setup,
+        databases=None if args.db == ["none"] else tuple(map(_seed, args.db)),
+        accept_eula=args.accept_eula,
         **_effort(args),
     )
     model_for = _model_for(args)
@@ -98,6 +101,12 @@ def _pair(setting: str) -> tuple[str, str]:
     if not equals:
         raise session.JobError(f"เขียน --env แบบ ชื่อ=ค่า ที่ใส่มาคือ {setting}")
     return name, value
+
+
+def _seed(option: str) -> tuple[str, Path]:
+    """--db อ่านได้ทั้ง ไฟล์ และ ชื่อฐานข้อมูล=ไฟล์"""
+    name, _, file = option.rpartition("=")
+    return name, Path(file).resolve()
 
 
 def _run(job: session.Job, work: Callable[[], session.Result], view: View, show_web: bool) -> int:
@@ -332,6 +341,18 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         metavar="HOST",
         help="ที่โหลด package อื่นนอกจาก NuGet ที่ AI ต้องไปถึง",
+    )
+    lift.add_argument(
+        "--db",
+        action="append",
+        default=[],
+        metavar="[NAME=]FILE",
+        help="ข้อมูลเริ่มต้นของ SQL Server เป็น .sql หรือ .bak ใส่ none ถ้าเว็บเปิดได้โดยไม่ต้องใช้",
+    )
+    lift.add_argument(
+        "--accept-eula",
+        action="store_true",
+        help=f"ยอมรับเงื่อนไขของ SQL Server Developer ({TERMS})",
     )
     lift.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
     lift.set_defaults(action=_upgrade)

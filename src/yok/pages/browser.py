@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
 from .compare import decode, describe
+from .databases import Databases
 
 ANSWER_LIMIT = 30  # วินาทีที่รอคำตอบของหนึ่งคำขอ
 FORM_TYPE = "application/x-www-form-urlencoded"
@@ -21,25 +22,31 @@ REQUEST = re.compile(r"(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|FORM)\s+(/\S*)\s*
 def parse(request: str) -> tuple[str, str, str]:
     """แยกบรรทัดคำขอเป็น วิธี ที่อยู่ และเนื้อหา เขียนแค่ที่อยู่ก็ได้"""
     request = request.strip()
+    if request.startswith("DATA "):  # ไม่ใช่คำขอจริง แต่คือขอดูว่าในตารางมีอะไร
+        return "DATA", request[5:].strip(), ""
     found = REQUEST.fullmatch(f"GET {request}" if request.startswith("/") else request)
     if not found:
         raise ValueError(
             f"Cannot read this request: {request}\nWrite it like GET /Orders?page=2, "
-            'POST /api/orders {"qty": 2} or FORM /Orders/Create Name=x&Qty=2'
+            'POST /api/orders {"qty": 2}, FORM /Orders/Create Name=x&Qty=2 or DATA dbo.Orders'
         )
     return found.groups()
 
 
 class Browser:
-    def __init__(self, port: int, log: Path | None = None) -> None:
+    def __init__(self, port: int, log: Path | None = None, data: Databases | None = None) -> None:
         self.page: Page | None = None  # หน้าล่าสุด ถ้าคำตอบเป็น HTML
         self._port = port
         self._log = log
+        self._data = data
         self._cookies: dict[str, str] = {}
+        self._given: list[str] = []  # Set-Cookie ที่ได้มาตั้งแต่เริ่มคำขอนี้ รวมหน้าที่ผ่านระหว่างทาง
 
     def visit(self, request: str) -> dict[str, Any]:
         """ส่งคำขอหนึ่งอัน คืนคำตอบในรูปที่เอาไปเทียบได้"""
         verb, path, body = parse(request)
+        if verb == "DATA":
+            return self._read_table(path)
         if verb != "FORM":
             kinds = {"{": "application/json", "[": "application/json", "<": "text/xml"}
             kind = kinds.get(body[:1], FORM_TYPE)
@@ -55,10 +62,18 @@ class Browser:
             return opened
         return self._go(*forms[place - 1].submit(self.page.path, parse_qsl(body, True)))
 
+    def _read_table(self, name: str) -> dict[str, Any]:
+        self.page = None
+        rows = self._data.rows(name) if self._data else None
+        status = 404 if rows is None else 200
+        body = ["there is no such table"] if rows is None else rows
+        return {"status": status, "path": [str(status)], "head": [], "body": body}
+
     def _go(
         self, verb: str, path: str, data: bytes | None = None, kind: str = ""
     ) -> dict[str, Any]:
         self.page = None
+        self._given = []
         hops: list[str] = []
         start = self._log.stat().st_size if self._log else 0
         while True:
@@ -79,7 +94,7 @@ class Browser:
         kind = headers.get("content-type", "")
         if "html" in kind:
             self.page = Page(path, decode(body, kind) or "")
-        answer = describe(hops, status, headers, body)
+        answer = describe(hops, status, headers, body, self._given)
         if status >= 500 and self._log:
             answer["error"] = _exception(self._log, start)
         return answer
@@ -100,6 +115,7 @@ class Browser:
         finally:
             line.close()
         for cookie in answer.headers.get_all("Set-Cookie", []):
+            self._given.append(cookie)
             self._remember(cookie)
         names = {name.lower() for name in answer.headers}
         return (
@@ -131,7 +147,8 @@ def _exception(log: Path, start: int) -> str:
     """error ที่เว็บพิมพ์ไว้หลังตำแหน่ง start ตัวเขียน log ช้ากว่าคำตอบนิดหนึ่งจึงต้องรอ"""
     for _ in range(10):
         said = log.read_bytes()[start:].decode("utf-8", "replace")
-        found = re.search(r"\S*(?:Exception|Error): ", said)
+        # บางตัวมีเลขรหัสคั่น เช่น SqlException (0x80131904): ...
+        found = re.search(r"\S*(?:Exception|Error)(?: \(0x\w+\))?: ", said)
         if found:
             first, *rest = said[found.start() :].splitlines()[:8]
             # บรรทัดที่ขึ้นด้วยลูกศรคือต้นเหตุที่ซ่อนอยู่ข้างใน
@@ -196,8 +213,8 @@ class Page(HTMLParser):
         elif (tag == "button" and kind in ("", "submit")) or kind in ("submit", "image"):
             self._form.buttons.append(found)
         elif tag == "input" and kind not in ("button", "reset", "file"):
-            if kind not in ("checkbox", "radio") or "checked" in found:
-                self._form.fields.append(Field(kind or "text", found))
+            loose = kind in ("checkbox", "radio") and "checked" not in found
+            (self._form.loose if loose else self._form.fields).append(Field(kind or "text", found))
         elif tag in ("select", "textarea"):
             self._open = Field(tag, found)
             self._form.fields.append(self._open)
@@ -242,7 +259,7 @@ class Field:
     def __init__(self, kind: str, attrs: dict[str, str]) -> None:
         self.kind = kind
         self.name = attrs.get("name", "")
-        self.value = attrs.get("value", "on" if "checked" in attrs else "")
+        self.value = attrs.get("value", "on" if kind in ("checkbox", "radio") else "")
         self.options: list[Option] = []
         self._attrs = attrs
 
@@ -275,6 +292,7 @@ class Form:
         self.method = attrs.get("method", "get").lower()
         self.kind = attrs.get("enctype", FORM_TYPE).lower()
         self.fields: list[Field] = []
+        self.loose: list[Field] = []  # ช่องติ๊กที่ยังไม่ได้ติ๊ก ซึ่งเบราว์เซอร์จะไม่ส่งไป
         self.buttons: list[dict[str, str]] = []
 
     def pressed(self, button: dict[str, str]) -> Form:
@@ -282,6 +300,7 @@ class Form:
         action = button.get("formaction", self.action)
         form = Form({"action": action, "method": self.method, "enctype": self.kind})
         form.fields = [*self.fields, Field("button", button)]
+        form.loose = self.loose
         return form
 
     def values(self, changes: Sequence[tuple[str, str]] = ()) -> list[tuple[str, str]]:
@@ -290,14 +309,21 @@ class Form:
         return [*((field.name, field.current()) for field in kept), *changes]
 
     def blanks(self) -> list[tuple[str, str]]:
-        """ช่องที่ยังว่าง พร้อมค่าที่น่าจะกรอกได้"""
+        """ช่องที่ยังว่าง พร้อมค่าที่น่าจะกรอกได้ ช่องติ๊กติ๊กให้หมด ปุ่มเลือกเอาตัวแรก"""
         empty = [
             field
             for field in self.fields
             if field.name and field.kind not in ("hidden", "button") and not field.current()
         ]
         samples = {field.name: field.sample() for field in empty}
-        return [(name, value) for name, value in samples.items() if value]
+        ticks = [(field.name, field.value) for field in self.loose if field.kind == "checkbox"]
+        chosen = {field.name for field in self.fields if field.kind == "radio"}
+        radios = {
+            field.name: field.value for field in reversed(self.loose) if field.kind == "radio"
+        }
+        picks = [(name, value) for name, value in radios.items() if name not in chosen]
+        filled = [*samples.items(), *ticks, *picks]
+        return [(name, value) for name, value in filled if name and value]
 
     def submit(
         self, page: str, changes: Sequence[tuple[str, str]] = ()

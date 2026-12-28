@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from .lab import Lab
+from .pages.compare import NOTES
 
 DEFAULT_TASK = "แก้โค้ดให้เทสต์ที่ล้มอยู่ผ่าน"
 
@@ -90,11 +91,15 @@ no new features, no clean-up, and do not turn on Nullable, which makes empty for
 validation. {style}
 
 The site was opened on {old} and {count} requests were sent to it: every page that links lead to, \
-and every form, sent empty and filled in. The answers are saved. `pages` builds the site, sends \
-the same requests to your version and shows what is different, so run it early. \
-`pages 'GET /some/path'` shows one full answer of your version. Times and random values are \
-already left out of the comparison. `dotnet list package --outdated` and `dotnet package search` \
-show which packages and versions exist.
+every form, sent empty and filled in, and the routes that could be read from the code. The answers \
+are saved. `pages` builds the site, sends the same requests to your version and shows what is \
+different, so run it early. `pages 'GET /some/path'` shows one full answer of your version. Times \
+and random values are already left out of the comparison.
+
+{notes} lists what is known to change between the versions and how to keep the old behaviour. \
+Search it when something breaks or an answer differs. Packages that belong to .NET need version \
+{version}.x, which is not the latest any more. `dotnet package search NAME --exact-match` lists \
+the versions of a package.{data}
 
 When the work is complete, send a last reply with no bash block: two or three sentences for the \
 owner of the site, saying what you changed besides version numbers and why, then a line that says \
@@ -114,22 +119,34 @@ container, already contains it. Do not change existing files.
 {rules}
 
 {count} requests already get the same answer from both versions: every page that links lead to, \
-and every form, sent empty and filled in. Find a request outside that list that the two versions \
-answer differently. Read the code for what the list cannot reach: APIs that no page links to, \
-pages that need a parameter, unusual form values, errors. Think about what is known to change \
-between the versions: JSON, dates and cultures, model validation, removed APIs.
+every form, sent empty and filled in, and the routes that could be read from the code. Find a \
+request outside that list that the two versions answer differently. Read the code for what the \
+list does not reach: APIs with other addresses or parameters, requests that send JSON, unusual \
+form values, errors. {notes} lists what is known to change between the versions.
 
-`pages 'GET /api/items/1' 'POST /api/items {{"qty": 1}}'` shows what the new version answers. \
-The old version is not in this container. To compare the two, send requests in your last reply, \
-with no bash block:
+The old version is not in this container, and you do not need to start the new one. Send requests \
+in a reply with no bash block, and both versions answer them:
 - a line `WHY: <one sentence, in the language of the task, on what differs and who would notice>`
 - one or more lines such as `TRY: GET /api/items/1`, `TRY: POST /api/items {{"qty": 1}}` or \
-`TRY: FORM /Items/Create Name=x&Note=`, which opens that page and submits its form
+`TRY: FORM /Items/Create Name=x&Note=`, which opens that page and submits its form{data}
 - a line that says only TASK_DONE
 
 They are sent in that order to a freshly started copy of each version. If the answers are the \
-same you are told so and can try others. If an honest try finds nothing, the last reply is the \
-line `TRY: none` and then TASK_DONE. That is a good result too."""
+same you are told so and can try others, so send the first ones as soon as you know an address \
+that is not in the list. `pages 'GET /api/items/1'` shows an answer of the new version by itself. \
+If honest tries find nothing, the last reply is the line `TRY: none` and then TASK_DONE. That is a \
+good result too."""
+
+UPGRADER_DATA = """
+
+The site keeps its data in SQL Server. Every time `pages` opens the site it gets a fresh copy of \
+the database, and the connection strings in its appsettings*.json are pointed there. Only the \
+server, the database name and the login are replaced, so other options such as Encrypt still \
+count. Lines like `DATA dbo.Orders` compare the rows that the site saved."""
+
+CRITIC_DATA = """
+- `TRY: DATA dbo.Items` compares the rows in a table. Tables that your requests change are \
+compared in any case"""
 
 # คนแก้แต่ละตัวได้แนวทางต่างกัน จะได้ไม่คิดเหมือนกันหมด
 STYLES = (
@@ -140,7 +157,8 @@ STYLES = (
 
 
 UPGRADE_STYLES = (
-    "Make the smallest change that works and keep Program.cs and Startup.cs as they are.",
+    "Make the smallest change that works. Program.cs and Startup.cs may get a new option, but do "
+    "not rewrite them in the new style.",
     "Before you change anything, list what this site uses that behaves differently in the new "
     "version, and handle those on purpose.",
     "Get to the first `pages` run as fast as you can, then work from what it shows.",
@@ -185,9 +203,13 @@ def upgrader(
     count: int,
     commands: Sequence[str],
     reviewed: bool,
+    has_data: bool,
     lab: Lab,
 ) -> str:
     return UPGRADER.format(
+        notes=NOTES,
+        version=new.removeprefix("net"),
+        data=UPGRADER_DATA if has_data else "",
         rules=_rules(lab),
         old=old,
         new=new,
@@ -198,8 +220,10 @@ def upgrader(
     ).strip()
 
 
-def upgrade_critic(old: str, new: str, count: int, lab: Lab) -> str:
-    return UPGRADE_CRITIC.format(rules=_rules(lab), old=old, new=new, count=count)
+def upgrade_critic(old: str, new: str, count: int, has_data: bool, lab: Lab) -> str:
+    data = CRITIC_DATA if has_data else ""
+    rules = _rules(lab)
+    return UPGRADE_CRITIC.format(rules=rules, old=old, new=new, count=count, notes=NOTES, data=data)
 
 
 def _rules(lab: Lab) -> str:

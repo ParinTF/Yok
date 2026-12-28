@@ -14,11 +14,11 @@ JSON = "application/json; charset=utf-8"
 HTML = "text/html; charset=utf-8"
 
 
-def answer(body, kind=HTML, status=200, hops=(), **headers):
+def answer(body, kind=HTML, status=200, hops=(), cookies=(), **headers):
     """คำตอบในรูปที่เทียบกันได้ เหมือนที่ Browser คืนมา"""
     named = {name.replace("_", "-"): value for name, value in headers.items()}
     data = body if isinstance(body, bytes) else body.encode()
-    return describe(hops, status, {"content-type": kind, **named}, data)
+    return describe(hops, status, {"content-type": kind, **named}, data, cookies)
 
 
 # ---- อ่านคำขอ ----
@@ -74,6 +74,9 @@ FORM = """
   <input name="qty" type="number" min="5">
   <input name="price" data-val-number="ต้องเป็นตัวเลข">
   <input name="agree" type="checkbox"> <input name="news" type="checkbox" checked>
+  <input name="part" type="checkbox" value="1"> <input name="part" type="checkbox" value="2">
+  <input name="pay" type="radio" value="cash"> <input name="pay" type="radio" value="card">
+  <input name="send" type="radio" value="post" checked> <input name="send" type="radio" value="x">
   <input name="off" disabled> <input type="file" name="photo"> <input type="reset">
   <select name="kind"><option value="">เลือก</option><option value="b">หนังสือ</option></select>
   <select name="size"><option>เล็ก</option><option selected> ใหญ่ </option></select>
@@ -91,12 +94,13 @@ def test_a_form_is_sent_the_way_a_browser_would():
     approve, reject = page.forms
     assert dict(approve.values()) == {
         "key": "k1", "name": "", "code": "", "old": "เดิม", "due": "", "qty": "", "price": "",
-        "news": "on", "kind": "", "size": "ใหญ่", "note": "", "go": "yes",
+        "news": "on", "send": "post", "kind": "", "size": "ใหญ่", "note": "", "go": "yes",
     }  # fmt: skip
-    assert dict(approve.blanks()) == {
-        "name": "ทดสอ", "code": "ทดสอบกกก", "due": "2026-01-15", "qty": "5", "price": "1",
-        "kind": "b", "note": "ทดสอบ",
-    }  # fmt: skip
+    assert approve.blanks() == [
+        ("name", "ทดสอ"), ("code", "ทดสอบกกก"), ("due", "2026-01-15"), ("qty", "5"), ("price", "1"),
+        ("kind", "b"), ("note", "ทดสอบ"), ("agree", "on"), ("part", "1"), ("part", "2"),
+        ("pay", "cash"),
+    ]  # fmt: skip
     verb, path, body, _ = reject.submit("/new", [("name", "ก"), ("extra", "x")])
     sent = parse_qs(body.decode())
     assert (verb, path) == ("POST", "/reject")
@@ -128,7 +132,7 @@ class Shop(BaseHTTPRequestHandler):
             form = '<input type="hidden" name="key" value="k1"><input name="user"><button>'
             return self.reply(200, f'<form method="post">{form}</form>')
         if path == "/broken":
-            said = "fail: Shop\n  System.InvalidOperationException: พัง\n   at A()\n"
+            said = "fail: Shop\n  A.SqlException (0x80131904): พัง\n   at A()\n"
             self.server.log.write_bytes(said.encode())
             return self.reply(500, "")
         if "user=" not in self.headers.get("Cookie", ""):
@@ -175,9 +179,11 @@ def browser(tmp_path):
 def test_the_browser_logs_in_and_stays_logged_in(browser):
     assert browser.visit("GET /items")["path"] == ["302 to /login?back=/items", "200"]
     assert "กรอกชื่อก่อน" in "".join(browser.visit("FORM /login")["body"])
-    assert browser.visit("FORM /login user=ก")["path"] == ["302 to /items", "200"]
+    inside = browser.visit("FORM /login user=ก")
+    assert inside["path"] == ["302 to /items", "200"]
+    assert "cookie: user; path=/" in inside["head"]  # ได้มาจากหน้าที่แค่ผ่าน ไม่ใช่หน้าสุดท้าย
     assert browser.visit("GET /items/3")["body"] == ["<p>/items/3</p>"]
-    browser.visit("GET /logout")
+    assert "cookie: user; removed" in browser.visit("GET /logout")["head"]
     assert browser.visit("GET /items/3")["path"][0].startswith("302 to /login")
 
 
@@ -192,7 +198,7 @@ def test_the_body_says_what_kind_of_request_it_is(browser):
 
 def test_requests_that_cannot_be_answered_are_still_recorded(browser):
     assert "(form 2 is not on this page)" in browser.visit("FORM /login#2")["path"]
-    assert browser.visit("GET /broken")["error"] == "System.InvalidOperationException: พัง\nat A()"
+    assert browser.visit("GET /broken")["error"] == "A.SqlException (0x80131904): พัง\nat A()"
     nobody = Browser(1).visit("GET /")
     assert nobody["status"] == 0 and nobody["path"][0].startswith("no answer")
 
@@ -205,6 +211,13 @@ def test_the_whole_site_is_walked_and_logout_comes_last(browser):
     # รายการของมีแปดชิ้น ดูแค่บางชิ้นพอ
     assert asked[5:-1] == [f"GET /items/{number}" for number in range(1, SAME_SHAPE + 1)]
     assert asked[-1] == "GET /logout"
+
+
+def test_guesses_are_tried_last_and_only_real_ones_are_kept(browser):
+    guesses = ["GET /items", "GET /items/9", "GET /hidden", "GET /broken?again=1", "GET /log-off"]
+    asked = [page["request"] for page in crawl(browser, guesses=guesses)[0]]
+    # /items เคยไปแล้วหลังเข้าระบบ แต่ไม่เคยขอตรงๆ ส่วน /items/9 เป็นหน้าแบบที่ดูมาพอแล้ว
+    assert asked[-3:] == ["GET /items", "GET /hidden", "GET /logout"]
 
 
 def test_walking_stops_at_the_limit_and_says_so(browser, monkeypatch):
@@ -230,6 +243,14 @@ def test_walking_stops_at_the_limit_and_says_so(browser, monkeypatch):
         (answer("x()", "application/javascript"), answer("x()", "text/javascript")),
         (answer("x", date="1", server="a"), answer("x", date="2", server="b")),
         (
+            answer("", cookies=[".AspNetCore.Antiforgery.a1=x; path=/; httponly"]),
+            answer("", cookies=[".AspNetCore.Antiforgery.b2=y; HttpOnly; path=/"]),
+        ),
+        (
+            answer("", cookies=["user=x; expires=Sun, 27 Dec 2026 10:00:00 GMT"]),
+            answer("", cookies=["user=y; expires=Sun, 27 Dec 2026 10:00:07 GMT"]),
+        ),
+        (
             answer("", status=404, cache_control="no-cache"),
             answer("", status=404, cache_control="no-cache,no-store"),
         ),
@@ -254,6 +275,11 @@ def test_differences_nobody_can_notice_are_left_out(old, new):
             answer("x", cache_control="public"),
             answer("x", cache_control="no-store"),
             "-cache-control: public\n+cache-control: no-store",
+        ),
+        (
+            answer("", cookies=["user=x; path=/; samesite=lax"]),
+            answer("", cookies=["user=x; path=/; samesite=strict"]),
+            "-cookie: user; path=/; samesite=lax\n+cookie: user; path=/; samesite=strict",
         ),
         (answer("a<br>\nb"), answer("a<br>"), "-b"),
         (answer("&lt;b&gt;"), answer("<b>"), "-&lt;b&gt;\n+<b>"),

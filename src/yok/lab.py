@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
-from .sandbox import Sandbox, SandboxError, Snapshot, open_gate, remove_all
+from .sandbox import Pipe, Sandbox, SandboxError, Snapshot, open_gate, remove_all
 
 STEP_TIMEOUT = 120
 TEST_TIMEOUT = 600
@@ -37,6 +37,7 @@ class Lab:
         network: bool = False,
         allowed: Sequence[str] = (),
         extras: Mapping[str, bytes] | None = None,
+        pipes: Sequence[Pipe] = (),
         step_timeout: int = STEP_TIMEOUT,
     ) -> None:
         self.network = network
@@ -46,7 +47,9 @@ class Lab:
         self._image = image
         self._extras = extras or {}  # ไฟล์นอก repo ที่ทุกคอนเทนเนอร์ต้องมี
         self._label = f"yok={uuid4().hex}"
-        self._gate = open_gate(image, self.allowed, self._label) if allowed else ""
+        self._pipes = list(pipes)
+        if allowed:
+            self._pipes.append(open_gate(image, self.allowed, self._label))
         self._closed = False
 
     def box(
@@ -62,7 +65,7 @@ class Lab:
             extras={**self._extras, **(extras or {})},
             label=self._label,
             network=self.network or network,
-            gate_id=self._gate,
+            pipes=self._pipes,
             timeout=self.step_timeout,
         )
 

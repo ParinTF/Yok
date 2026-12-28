@@ -1,10 +1,11 @@
-"""ช่องออกเน็ตช่องเดียวของ AI ตอนอัปเกรด ไปได้เฉพาะที่ที่อนุญาต เช่น ที่โหลด package
+"""ท่อเชื่อมคอนเทนเนอร์ที่ไม่มีเน็ตกับของที่จำเป็นต้องใช้ คือที่โหลด package กับฐานข้อมูล
 
-คอนเทนเนอร์ของ AI ไม่มีเน็ตเลย มีแค่ท่อ (unix socket) ไปหาอีกคอนเทนเนอร์ที่ต่อเน็ตได้
+คอนเทนเนอร์ของ AI ไม่มีเน็ตเลย มีแค่ unix socket ไปหาคอนเทนเนอร์อีกตัวที่คุมปลายทางไว้
 ไฟล์นี้รันอยู่ทั้งสองฝั่ง และใช้ได้แค่ของที่มากับ Python 3.8
 
-    python3 gate.py in                       ฝั่ง AI: รับจากโปรแกรม ส่งเข้าท่อ
-    python3 gate.py out api.nuget.org:443    ฝั่งที่มีเน็ต: รับจากท่อ ส่งต่อให้เฉพาะที่อยู่ที่บอก
+    python3 gate.py in 3128 /run/yok-web/pipe               ฝั่ง AI: รับจากโปรแกรม ส่งเข้าท่อ
+    python3 gate.py web /run/yok-web/pipe api.nuget.org:443  ฝั่งเน็ต: ต่อให้เฉพาะที่อยู่ที่บอก
+    python3 gate.py sql /run/yok-sql/pipe                   ฝั่งฐานข้อมูล: ต่อให้แค่ SQL Server ข้างๆ
 """
 
 from __future__ import annotations
@@ -13,10 +14,9 @@ import asyncio
 import sys
 from asyncio import StreamReader, StreamWriter
 from collections.abc import Collection
+from functools import partial
 
-FOLDER = "/run/yok"  # โฟลเดอร์ที่ทั้งสองคอนเทนเนอร์เห็นร่วมกัน
-PIPE = f"{FOLDER}/gate"
-PORT = 3128
+SQL_PORT = 1433
 
 
 async def _copy(source: StreamReader, target: StreamWriter) -> None:
@@ -35,11 +35,11 @@ async def _join(one: tuple[StreamReader, StreamWriter], two: tuple[StreamReader,
     two[1].close()
 
 
-async def inside(reader: StreamReader, writer: StreamWriter, pipe: str = PIPE) -> None:
+async def into(reader: StreamReader, writer: StreamWriter, pipe: str) -> None:
     await _join((reader, writer), await asyncio.open_unix_connection(pipe))
 
 
-async def outside(reader: StreamReader, writer: StreamWriter, allowed: Collection[str]) -> None:
+async def web(reader: StreamReader, writer: StreamWriter, allowed: Collection[str]) -> None:
     """คุยแบบ HTTP proxy: โปรแกรมขอ CONNECT ที่อยู่ ถ้าอนุญาตก็ต่อสายให้ ข้างในเป็น TLS เราไม่อ่าน"""
     verb, address = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1").split()[:2]
     there = None
@@ -59,11 +59,23 @@ async def outside(reader: StreamReader, writer: StreamWriter, allowed: Collectio
         writer.close()
 
 
-async def main(side: str, *allowed: str) -> None:
-    if side == "in":
-        server = await asyncio.start_server(inside, "127.0.0.1", PORT)
+async def sql(reader: StreamReader, writer: StreamWriter) -> None:
+    try:
+        there = await asyncio.open_connection("127.0.0.1", SQL_PORT)
+    except OSError:
+        writer.close()
     else:
-        server = await asyncio.start_unix_server(lambda r, w: outside(r, w, allowed), PIPE)
+        await _join((reader, writer), there)
+
+
+async def main(side: str, *rest: str) -> None:
+    if side == "in":
+        port, pipe = rest
+        server = await asyncio.start_server(partial(into, pipe=pipe), "127.0.0.1", int(port))
+    else:
+        pipe, *allowed = rest
+        serve = partial(web, allowed=allowed) if side == "web" else sql
+        server = await asyncio.start_unix_server(serve, pipe)
     async with server:
         await server.serve_forever()
 

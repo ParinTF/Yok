@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -158,12 +158,14 @@ def _builds_dotnet(folder: Path) -> bool:
 
 
 def remove_all(label: str) -> None:
-    """ลบคอนเทนเนอร์ทุกตัวที่ติดป้ายนี้ ใช้เก็บกวาดตอนจบงานหรือตอนกด Ctrl+C"""
-    found = subprocess.run(
-        ["docker", "ps", "--all", "--quiet", "--filter", f"label={label}"], capture_output=True
-    )
-    if ids := found.stdout.decode().split():
-        subprocess.run(["docker", "rm", "--force", "--volumes", *ids], capture_output=True)
+    """ลบคอนเทนเนอร์กับวงเน็ตที่ติดป้ายนี้ ใช้เก็บกวาดตอนจบงานหรือตอนกด Ctrl+C"""
+    for find, remove in (
+        (["ps", "--all"], ["rm", "--force", "--volumes"]),
+        (["network", "ls"], ["network", "rm"]),
+    ):
+        command = ["docker", *find, "--quiet", "--filter", f"label={label}"]
+        if ids := subprocess.run(command, capture_output=True).stdout.decode().split():
+            subprocess.run(["docker", *remove, *ids], capture_output=True)
 
 
 def ensure_image(kind: str = "python", tag: str = "") -> str:
@@ -195,20 +197,52 @@ def has_image(name: str) -> bool:
 
 def _show(command: list[str], stdin: bytes | None = None) -> None:
     """ปล่อยให้ Docker พิมพ์ความคืบหน้าเอง เพราะรอบแรกต้องโหลดนาน"""
-    if subprocess.run(command, input=stdin).returncode:
-        raise SandboxError(f"เตรียม image ไม่สำเร็จ: {' '.join(command)}")
+    for pause in (3, 10, 0):  # ที่โหลด image ล่มชั่วคราวได้
+        if not subprocess.run(command, input=stdin).returncode:
+            return
+        time.sleep(pause)
+    raise SandboxError(f"เตรียม image ไม่สำเร็จ: {' '.join(command)}")
 
 
-def open_gate(image: str, allowed: Sequence[str], label: str) -> str:
-    """เปิดคอนเทนเนอร์ที่ต่อเน็ตแทนให้เฉพาะที่อยู่ใน allowed คืนรหัสไว้ให้ Sandbox มาต่อท่อ"""
+@dataclass(frozen=True)
+class Pipe:
+    """ทางออกหนึ่งทางของคอนเทนเนอร์ที่ไม่มีเน็ต ต่อไปที่พอร์ตนี้ข้างในแล้วจะไปโผล่ที่อีกคอนเทนเนอร์"""
+
+    holder: str  # คอนเทนเนอร์ที่ถือปลายท่ออีกฝั่ง
+    folder: str
+    port: int
+    settings: tuple[tuple[str, str], ...] = ()  # ค่าที่บอกโปรแกรมข้างในว่าให้มาทางนี้
+
+    @property
+    def path(self) -> str:
+        return f"{self.folder}/pipe"
+
+
+def open_pipe(
+    image: str,
+    label: str,
+    network: str,
+    pipe: Pipe,
+    side: str,
+    *allowed: str,
+) -> Pipe:
+    """เปิดคอนเทนเนอร์ที่ถือปลายท่อ network คือที่ที่มันไปถึงได้"""
     options = ["--label", label, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
-    options += ["--user", "root", "--volume", gate.FOLDER, "--entrypoint", "timeout"]
-    serve = ["python3", "-c", _gate_code(), "out", *allowed]
-    return (
-        _docker("run", "--detach", "--rm", "--init", *options, image, LIFETIME, *serve)
-        .decode()
-        .strip()
-    )
+    options += ["--user", "root", "--network", network, "--volume", pipe.folder]
+    serve = ["python3", "-c", _gate_code(), side, pipe.path, *allowed]
+    started = _docker(
+        "run", "--detach", "--rm", "--init", *options, "--entrypoint", "timeout", image, LIFETIME,
+        *serve,
+    )  # fmt: skip
+    return replace(pipe, holder=started.decode().strip())
+
+
+def open_gate(image: str, allowed: Sequence[str], label: str) -> Pipe:
+    """ช่องออกเน็ตที่ไปได้เฉพาะที่อยู่ใน allowed"""
+    port = 3128
+    settings = (("HTTPS_PROXY", f"http://127.0.0.1:{port}"),)
+    pipe = Pipe("", "/run/yok-web", port, settings)
+    return open_pipe(image, label, "bridge", pipe, "web", *allowed)
 
 
 def _gate_code() -> str:
@@ -227,7 +261,7 @@ class Sandbox:
         extras: Mapping[str, bytes] | None = None,
         label: str = "yok",
         network: bool = False,
-        gate_id: str = "",
+        pipes: Sequence[Pipe] = (),
         memory: str = "4g",
         timeout: int = 120,
     ) -> None:
@@ -235,8 +269,9 @@ class Sandbox:
         self._image = image
         self._patches = [patch for patch in patches if patch]
         self._extras = extras or {}
-        self._gate_id = gate_id
+        self._pipes = pipes
         self._timeout = timeout
+        self._label = label
         self._id = ""
         self._options = [
             "--label", label,
@@ -246,22 +281,25 @@ class Sandbox:
             "--pids-limit", "1024",
             "--memory", memory,
             "--workdir", "/work",
+            # บางโปรแกรมถามหาที่อยู่ของเครื่องตัวเองตอนเปิด ถ้าไม่มีเน็ตจะหาไม่เจอแล้วพัง
+            "--hostname", "yok", "--add-host", "yok:127.0.0.1",
             "--env", "LANG=C.UTF-8",
             "--env", "PYTHONDONTWRITEBYTECODE=1",
             "--env", "PAGER=cat",
             "--env", "GIT_PAGER=cat",
             "--env", "NO_COLOR=1",
         ]  # fmt: skip
-        if gate_id:
-            proxy = f"HTTPS_PROXY=http://127.0.0.1:{gate.PORT}"
-            self._options += ["--volumes-from", f"{gate_id}:ro", "--env", proxy]
+        for pipe in pipes:
+            self._options += ["--volumes-from", f"{pipe.holder}:ro"]
+            for name, value in pipe.settings:
+                self._options += ["--env", f"{name}={value}"]
 
     def __enter__(self) -> Sandbox:
         start = ["run", "--detach", "--rm", "--init", *self._options, "--entrypoint", "sleep"]
         self._id = _docker(*start, self._image, LIFETIME).decode().strip()
         try:
-            if self._gate_id:
-                forward = ["python3", "-c", _gate_code(), "in"]
+            for pipe in self._pipes:
+                forward = ["python3", "-c", _gate_code(), "in", str(pipe.port), pipe.path]
                 _docker("exec", "--detach", "--user", "root", self._id, *forward)
             self._exec("tar", "--no-same-owner", "-xf", "-", stdin=self._files.tar)
             self.put(self._extras)
@@ -281,6 +319,11 @@ class Sandbox:
 
     def unplug(self) -> None:
         """ตัดเน็ตของคอนเทนเนอร์ที่เปิดมาแบบมีเน็ต"""
+        if self._pipes:
+            # .NET Core 3.1 ต่อไป 127.0.0.1 ไม่ได้ถ้าไม่มีการ์ดเน็ตเลย จึงให้อยู่ในวงปิดที่มีมันตัวเดียว
+            own = ["--internal", "--label", self._label, f"yok-{self._id[:12]}"]
+            network = _docker("network", "create", *own).decode().strip()
+            _docker("network", "connect", network, self._id)
         _docker("network", "disconnect", "bridge", self._id)
 
     def close(self) -> None:
@@ -368,6 +411,11 @@ def _docker(*args: str, stdin: bytes | None = None) -> bytes:
     if done.returncode:
         raise SandboxError(_message(done))
     return done.stdout
+
+
+def docker(*args: str, stdin: bytes | None = None) -> str:
+    """สั่ง docker ตรงๆ แล้วคืนข้อความที่มันตอบ ใช้กับคอนเทนเนอร์ที่ไม่ใช่ Sandbox"""
+    return _docker(*args, stdin=stdin).decode(errors="replace").strip()
 
 
 def _call(

@@ -776,7 +776,7 @@
 
       /* ---- ผลเทียบกับเว็บเดิม อ่านจากข้อความที่คำสั่ง pages พิมพ์ ---- */
 
-      const REQUEST = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|FORM) \//;
+      const REQUEST = /^((GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|FORM) \/|DATA )/;
 
       function comparison(text) {
         const head = text.match(/^(\d+) of (\d+) requests get the same answer/m);
@@ -831,6 +831,7 @@
         );
 
       function wording(request) {
+        if (request.startsWith("DATA ")) return ["ข้อมูลในตาราง ", el("code", {}, request.slice(5))];
         const [, verb, path, body] = request.match(/^(\S+) (\S+) ?([\s\S]*)$/);
         const action = { GET: "เปิด", FORM: "ส่งฟอร์มใน" }[verb] ?? verb;
         let shown = path;

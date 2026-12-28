@@ -2,6 +2,7 @@
 
 pages                        เทียบทุกคำขอที่จดไว้จากรุ่นเก่า
 pages 'GET /Orders' ...      ดูคำตอบของเว็บที่อยู่ใน /work ตอนนี้
+pages 'DATA dbo.Orders'      ดูว่าเว็บจดอะไรลงตารางนี้
 pages --build                build อย่างเดียว
 pages --record FILE ...      จดคำตอบของเว็บที่ build ไว้แล้วลงไฟล์ ใช้กับรุ่นเก่า
 """
@@ -26,25 +27,35 @@ RESULT = SCRATCH / "result.json"
 
 # รอบสองของรุ่นเก่าเป็นคนละเวลาของวันเดียวกัน ตรงไหนโชว์เวลาจะได้ต่างกันแน่ๆ
 # ส่วนวันที่ยังเหมือนกัน จึงยังเทียบได้ว่ารุ่นใหม่เขียนวันที่แบบเดิมไหม
-MORNING, LATER = "09:00:00", "10:11:12"
+# ใช้เวลาดึกๆ เพราะฐานข้อมูลเดินตามเวลาจริง ของที่มันเพิ่งสร้างจะได้ไม่ดูเหมือนมาจากอนาคต
+FIRST, SECOND = "23:10:00", "23:47:36"
 
 
 def walk(site: dict[str, Any], time: str, requests: Sequence[str]) -> list[dict[str, Any]]:
     """เปิดเว็บขึ้นมาใหม่ แล้วส่งคำขอทีละอันตามลำดับ"""
     with App(site, f"{site['date']} {time}") as app:
-        browser = Browser(app.port, app.log)
-        return [{"request": request, **browser.visit(request)} for request in requests]
+        return _visit(Browser(app.port, app.log, app.data), requests)
 
 
-def record(site: dict[str, Any], requests: Sequence[str], whole: bool) -> dict[str, Any]:
+def _visit(browser: Browser, requests: Sequence[str]) -> list[dict[str, Any]]:
+    return [{"request": request, **browser.visit(request)} for request in requests]
+
+
+def record(
+    site: dict[str, Any], requests: Sequence[str], whole: bool, guesses: Sequence[str]
+) -> dict[str, Any]:
     """จดคำตอบของรุ่นเก่า เปิดสองรอบเพื่อดูว่าส่วนไหนเปลี่ยนเองอยู่แล้ว"""
     finished = True
-    if whole:
-        with App(site, f"{site['date']} {MORNING}") as app:
-            once, finished = crawl(Browser(app.port, app.log), requests)
-    else:
-        once = walk(site, MORNING, requests)
-    again = walk(site, LATER, [page["request"] for page in once])
+    with App(site, f"{site['date']} {FIRST}") as app:
+        browser = Browser(app.port, app.log, app.data)
+        if whole:
+            once, finished = crawl(browser, requests, guesses)
+        else:
+            once = _visit(browser, requests)
+        # หน้าเว็บเหมือนกันไม่พอ ข้อมูลที่เว็บจดลงฐานข้อมูลก็ต้องเหมือนกันด้วย
+        tables = [f"DATA {name}" for name in app.data.changed()] if app.data else []
+        once += _visit(browser, [table for table in tables if table not in requests])
+    again = walk(site, SECOND, [page["request"] for page in once])
     return {"pages": [*map(blend, once, again)], "finished": finished}
 
 
@@ -55,10 +66,10 @@ def check(
     results = []
     for pages in walks:
         requests = [page["request"] for page in pages]
-        answers = walk(site, MORNING, requests)
+        answers = walk(site, FIRST, requests)
         diffs = [*map(difference, pages, answers)]
         if any(diffs):
-            answers = [*map(settle, answers, walk(site, LATER, requests))]
+            answers = [*map(settle, answers, walk(site, SECOND, requests))]
             diffs = [diff and difference(*pair) for diff, *pair in zip(diffs, pages, answers)]
         results.append(
             [
@@ -75,6 +86,7 @@ def main() -> int:
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--record", type=Path, metavar="FILE")
     parser.add_argument("--crawl", action="store_true")
+    parser.add_argument("--guess", action="append", default=[], metavar="REQUEST")
     args = parser.parse_args()
     site = json.loads(SETTINGS.read_text("utf-8"))
     SCRATCH.mkdir(exist_ok=True)
@@ -85,12 +97,12 @@ def main() -> int:
         if not args.record:
             build(site)
         if args.record:
-            answers = record(site, args.requests, args.crawl)
+            answers = record(site, args.requests, args.crawl, args.guess)
             args.record.write_text(json.dumps(answers, ensure_ascii=False), "utf-8")
         elif args.build:
             pass
         elif args.requests:
-            for page in walk(site, MORNING, args.requests):
+            for page in walk(site, FIRST, args.requests):
                 print("\n".join([page["request"], *page["path"], *page["head"], "", *page["body"]]))
                 print(page.get("error", ""))
         else:

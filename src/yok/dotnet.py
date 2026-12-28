@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from .pages import connections
 from .recipes import find
 from .session import JobError
 
@@ -107,6 +108,33 @@ def sources(repo: Path) -> list[str]:
         text = _read(path)
         hosts += [host for name, places in LIBMAN.items() if f'"{name}"' in text for host in places]
     return list(dict.fromkeys(hosts))
+
+
+def databases(repo: Path, project: str, settings: Iterable[str] = ()) -> list[str]:
+    """ชื่อฐานข้อมูลของ SQL Server ที่เว็บนี้ใช้ ว่างถ้าไม่ได้ใช้"""
+    client = re.compile(r"SqlClient|EntityFrameworkCore\.SqlServer")
+    files = [*find(repo, "*.csproj"), *find(repo, "*.props")]
+    if not any(client.search(_read(path)) for path in files):
+        return []
+    names = connections.find((repo / project).parent)
+    names += filter(None, map(connections.database, settings))
+    if not names and (inside := hard_coded(repo)):
+        raise JobError(
+            f"connection string เขียนไว้ในโค้ดเลย ({', '.join(inside)})\n"
+            "ย้ายไปไว้ใน appsettings.json ก่อน จะได้เปลี่ยนให้ไปใช้ฐานข้อมูลทดสอบได้\n"
+            "ถ้าหน้าที่จะเทียบไม่ต้องใช้ฐานข้อมูล ให้ใส่ --db none"
+        )
+    return list(dict.fromkeys(names))
+
+
+def hard_coded(repo: Path) -> list[str]:
+    """ไฟล์โค้ดที่เขียน connection string ไว้ข้างในเลย ซึ่งเปลี่ยนให้ไปที่อื่นไม่ได้"""
+    text = re.compile(r'"([^"\n]*)"')
+    return sorted(
+        path.relative_to(repo).as_posix()
+        for path in find(repo, "*.cs")
+        if any(map(connections.database, text.findall(_read(path))))
+    )
 
 
 def without_sdk_pin(repo: Path) -> dict[str, bytes]:

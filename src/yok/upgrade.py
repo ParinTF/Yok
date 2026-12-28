@@ -6,18 +6,19 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import dotnet, prompts
-from .agents import DIFF_LIMIT, Finding, Goal, ModelFor, Proof, Repair, field, fields
+from . import dotnet, prompts, routes
+from .agents import DIFF_LIMIT, Finding, Goal, ModelFor, Proof, Repair, field, fields, prose
 from .dotnet import NEW, label
 from .lab import TEST_TIMEOUT, Lab
 from .loop import Check
@@ -26,6 +27,7 @@ from .pages.compare import explain
 from .prepare import prepare
 from .sandbox import Sandbox, SandboxError, ensure_image, snapshot
 from .session import Job, JobError, Listen, Result, Run, compete, open_run, preparing
+from .sqlserver import TERMS, SqlServer
 
 STEP_TIMEOUT = 300  # build ครั้งแรกต้องโหลด package ด้วย
 
@@ -43,6 +45,9 @@ class UpgradeJob(Job):
     env: tuple[tuple[str, str], ...] = ()  # ค่าที่ต้องตั้งตอนเปิดเว็บ
     allowed: tuple[str, ...] = ()  # ที่อยู่ในเน็ตที่ AI ไปได้เพิ่ม นอกจาก NuGet กับที่ repo ใช้อยู่แล้ว
     setup: str | None = None
+    # ข้อมูลเริ่มต้นของฐานข้อมูลแต่ละตัว ชื่อว่างคือตัวเดียวที่มี None คือไม่ต้องเปิด SQL Server
+    databases: tuple[tuple[str, Path], ...] | None = ()
+    accept_eula: bool = False  # ยอมรับเงื่อนไขของ SQL Server แล้ว
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ def opened(job: UpgradeJob, listen: Listen) -> Iterator[tuple[UpgradeGoal, Run]]
         raise JobError(str(error)) from None
     project, old = dotnet.find_site(job.repo, job.project)
     tests = dotnet.find_tests(job.repo, project)
+    seeds = _seeds(job, project)
     files = snapshot(job.repo, skip=job.out.resolve())
     old_files = files.replace(dotnet.without_sdk_pin(job.repo))
     old_image = prepare(
@@ -77,16 +83,18 @@ def opened(job: UpgradeJob, listen: Listen) -> Iterator[tuple[UpgradeGoal, Run]]
     )
     new_image = ensure_image("dotnet")
 
-    site = {"project": project, "old": old, "date": date.today().isoformat(), "env": dict(job.env)}
+    env = {"TZ": time_zone(), **dict(job.env)}
+    site = {"project": project, "old": old, "date": date.today().isoformat(), "env": env}
     title = f"อัปเกรด {label(old)} เป็น {label(NEW)}"
     with (
-        Lab(old_files, old_image, extras=_tools({**site, "framework": old})) as before,
+        _databases(seeds, new_image, env["TZ"]) as (checks, bench),
+        Lab(old_files, old_image, **_equip({**site, "framework": old}, checks)) as before,
         open_run(job, listen, "upgrade", title) as run_,
         before.box(network=True) as box,
     ):
         run_.record("past", "visiting", {"version": label(old)})
         past = Past(box)
-        pages, finished = past.crawl(visits)
+        pages, finished = past.crawl(visits, routes.guess(job.repo), empty=seeds == {})
         # เทสต์ที่ผ่านบนรุ่นเก่าเท่านั้นที่ใช้ตัดสินรุ่นใหม่ได้ ตอนนี้ไม่มีเน็ตแล้วจึงไม่ลง package ซ้ำ
         kept = [
             f"dotnet test {shlex.quote(test)}"
@@ -99,14 +107,66 @@ def opened(job: UpgradeJob, listen: Listen) -> Iterator[tuple[UpgradeGoal, Run]]
         ]
         run_.record("past", "pages", {"version": label(old), "pages": seen, "tests": kept})
 
-        with Lab(
-            files,
-            new_image,
-            allowed=(*dotnet.NUGET, *dotnet.sources(job.repo), *job.allowed),
-            extras=_tools({**site, "framework": NEW}) | {BEFORE: json.dumps([pages]).encode()},
-            step_timeout=STEP_TIMEOUT,
-        ) as after:
-            yield UpgradeGoal(after, past, site, pages, kept, finished), run_
+        def lab(server: SqlServer | None) -> Lab:
+            tools = _equip({**site, "framework": NEW}, server)
+            tools["extras"][BEFORE] = json.dumps([pages]).encode()
+            allowed = (*dotnet.NUGET, *dotnet.sources(job.repo), *job.allowed)
+            return Lab(files, new_image, allowed=allowed, step_timeout=STEP_TIMEOUT, **tools)
+
+        with (
+            lab(bench) as after,
+            lab(checks) if checks else nullcontext(after) as clean,
+        ):
+            yield UpgradeGoal(after, clean, past, site, pages, kept, finished), run_
+
+
+def time_zone() -> str:
+    """เขตเวลาของเครื่องนี้ ถ้าเปิดเว็บด้วยเวลา UTC จะไม่เห็นหน้าที่สลับเวลาไทยกับ UTC ตอนย้ายรุ่น"""
+    name = os.environ.get("TZ", "").lstrip(":")
+    link = Path("/etc/localtime")
+    if not name and link.is_symlink():
+        name = link.resolve().as_posix().partition("zoneinfo/")[2]
+    # Windows ไม่ได้ใช้ชื่อแบบ Asia/Bangkok จึงบอกเป็นชั่วโมงแทน ชื่อแบบนี้กลับเครื่องหมาย
+    ahead = datetime.now().astimezone().utcoffset() or timedelta()
+    return name or f"Etc/GMT{-ahead / timedelta(hours=1):+.0f}"
+
+
+def _seeds(job: UpgradeJob, project: str) -> dict[str, Path] | None:
+    """ข้อมูลเริ่มต้นของฐานข้อมูลแต่ละตัว คืน None ถ้างานนี้ไม่ต้องเปิด SQL Server"""
+    if job.databases is None:
+        return None
+    names = dotnet.databases(job.repo, project, (value for _, value in job.env))
+    if not names:
+        return None
+    used = ", ".join(names)
+    if not job.accept_eula:
+        raise JobError(
+            f"เว็บนี้ใช้ SQL Server ({used}) จะเปิดรุ่น Developer ให้ในคอนเทนเนอร์\n"
+            f"อ่านเงื่อนไขของ Microsoft ที่ {TERMS} ถ้ายอมรับให้ใส่ --accept-eula\n"
+            "ถ้าเว็บเปิดได้โดยไม่ต้องใช้ SQL Server ให้ใส่ --db none"
+        )
+    seeds = {name or (names[0] if len(names) == 1 else ""): file for name, file in job.databases}
+    if not seeds.keys() <= set(names):
+        raise JobError(f"เขียน --db แบบ ชื่อฐานข้อมูล=ไฟล์ เว็บนี้ใช้ {used}")
+    if missing := [str(file) for file in seeds.values() if not file.is_file()]:
+        raise JobError(f"ไม่พบไฟล์ {', '.join(missing)}")
+    return seeds
+
+
+@contextmanager
+def _databases(
+    seeds: dict[str, Path] | None, image: str, zone: str
+) -> Iterator[tuple[SqlServer | None, SqlServer | None]]:
+    """SQL Server สองตัว ตัวแรกไว้ตรวจ อีกตัวให้ AI ลอง สิ่งที่มันทำกับตัวของมันจึงไม่มีผลกับการตรวจ"""
+    if seeds is None:
+        yield None, None
+        return
+    with SqlServer(image, zone) as checks, SqlServer(image, zone) as bench:
+        for server in (checks, bench):
+            server.wait()
+            for name, file in seeds.items():
+                server.load(name, file)
+        yield checks, bench
 
 
 class Past:
@@ -120,15 +180,28 @@ class Past:
         self._pages("--build")
         box.unplug()
 
-    def crawl(self, visits: Sequence[str]) -> tuple[Answers, bool]:
-        """เดินดูทั้งเว็บเอง เริ่มจาก visits กับหน้าแรก และบอกว่าดูครบไหม"""
-        pages, finished = self._record("--crawl", *visits)
-        if all(page["status"] in (0, 404) or page["status"] >= 500 for page in pages):
-            error = next(filter(None, (page.get("error") for page in pages)), "")
-            asked = "\n".join(f"{page['request']}: {page['status']}" for page in pages[:10])
+    def crawl(
+        self, visits: Sequence[str], guesses: Sequence[str] = (), empty: bool = False
+    ) -> tuple[Answers, bool]:
+        """เดินดูทั้งเว็บเอง เริ่มจาก visits กับหน้าแรก และบอกว่าดูครบไหม
+
+        guesses คือทางเข้าที่เดาจากโค้ด อันที่ไม่มีจริงจะถูกตัดทิ้ง
+        empty คือฐานข้อมูลเริ่มจากว่างเปล่า เพราะไม่มีใครให้ข้อมูลเริ่มต้นมา
+        """
+        tries = [f"--guess={guess}" for guess in guesses]
+        pages, finished = self._record("--crawl", *tries, *visits)
+        real = [
+            page
+            for page in pages
+            if not page["request"].startswith("DATA ") and not _is_asset(page)
+        ]
+        if all(page["status"] in (0, 404) or page["status"] >= 500 for page in real):
+            error = next(filter(None, (page.get("error") for page in real)), "")
+            asked = "\n".join(f"{page['request']}: {page['status']}" for page in real[:10])
+            hint = "ถ้าเว็บต้องมีตารางอยู่ก่อน ให้ใส่ --db ไฟล์.sql หรือ .bak\n" if empty else ""
             raise JobError(
                 "เว็บเดิมเปิดขึ้นแต่ไม่มีหน้าไหนใช้ได้ เลยไม่มีอะไรให้เทียบ\n"
-                f"{asked}\n{error}\n"
+                f"{asked}\n{error}\n{hint}"
                 "ถ้าหน้าแรกไม่ใช่ / ให้บอกด้วย --visit ถ้าเว็บต้องตั้งค่าอะไรก่อนให้ใช้ --env"
             )
         return pages, finished
@@ -154,6 +227,7 @@ class UpgradeGoal(Goal):
     def __init__(
         self,
         lab: Lab,
+        clean: Lab,
         past: Past,
         site: dict[str, Any],
         pages: Answers,
@@ -161,17 +235,22 @@ class UpgradeGoal(Goal):
         finished: bool = True,
     ) -> None:
         super().__init__(lab)
+        self._clean = clean  # ที่ที่ใช้ตรวจ แยกจากที่ที่ AI ทำงาน
         self._past = past
         self._site = site
         self._pages = pages
         self._tests = tuple(tests)
         self._finished = finished
+        self._has_data = any(page["request"].startswith("DATA ") for page in pages)
+        self._tried: set[str] = set()  # ตัวจับผิดที่ลองเทียบอะไรไปแล้วอย่างน้อยหนึ่งครั้ง
 
     def assignment(self, number: int, reviewed: bool) -> tuple[str, str]:
         old = self._site["old"]
         commands = ["pages", *self._tests]
         count = len(self._pages)
-        system = prompts.upgrader(number, old, NEW, count, commands, reviewed, self.lab)
+        system = prompts.upgrader(
+            number, old, NEW, count, commands, reviewed, self._has_data, self.lab
+        )
         task = (
             f"อัปเกรดเว็บนี้จาก {label(old)} เป็น {label(NEW)}\n\nThe site is {self._site['project']}."
         )
@@ -181,7 +260,7 @@ class UpgradeGoal(Goal):
         walks = [self._pages, *(json.loads(case.answers) for case in found)]
         # เรื่องที่รอคนตัดสินไม่ต้องตรวจซ้ำ แต่ถ้าหน้านั้นต่างไปจากตอนที่เถียงกัน ถือเป็นเรื่องใหม่
         skip = {(case.command, case.output) for case in settled}
-        with self.lab.box(patch, extras={BEFORE: json.dumps(walks).encode()}) as box:
+        with self._clean.box(patch, extras={BEFORE: json.dumps(walks).encode()}) as box:
             output, results = self._compare(box)
             if results is None:
                 return Finding(False, output)
@@ -208,6 +287,13 @@ class UpgradeGoal(Goal):
                     return Finding(False, f"{lead}\n$ {command}\n{done.output}")
         return Finding(True, output)
 
+    def same(self, patch: bytes, requests: Sequence[str]) -> bool:
+        """สองรุ่นตอบคำขอชุดนี้เหมือนกันไหม"""
+        answers = json.dumps(self._past.ask(requests), ensure_ascii=False)
+        with self._clean.box(patch, extras={BEFORE: f"[{answers}]".encode()}) as clean:
+            results = self._compare(clean)[1]
+        return results is not None and not any(page["diff"] for page in results[0])
+
     def _compare(self, box: Sandbox) -> tuple[str, list[Answers] | None]:
         """รัน pages ในสำเนาสะอาด คืนข้อความกับผลของแต่ละคำขอ ผลเป็น None ถ้า build หรือเปิดไม่ได้"""
         done = box.run("pages", TEST_TIMEOUT)
@@ -220,7 +306,8 @@ class UpgradeGoal(Goal):
         return done.output, None if result["error"] else result["walks"]
 
     def review(self, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
-        system = prompts.upgrade_critic(self._site["old"], NEW, len(self._pages), self.lab)
+        old, count = self._site["old"], len(self._pages)
+        system = prompts.upgrade_critic(old, NEW, count, self._has_data, self.lab)
         diff = patch.decode(errors="replace")[:DIFF_LIMIT]
         asked = "\n".join(page["request"][:200] for page in self._pages[:150])
         task = f"ตรวจการอัปเกรดเว็บนี้\n\nThe upgrade:\n\n{diff}\n\nAlready the same:\n\n{asked}"
@@ -231,24 +318,31 @@ class UpgradeGoal(Goal):
         if not requests:
             return Check(False, "Add one or more lines `TRY: <request>`, or the line `TRY: none`.")
         if requests[0].lower() == "none":
-            return None
+            if tag in self._tried:
+                return None
+            return Check(
+                False,
+                "You have not compared anything yet. Send at least one request that the list does "
+                "not have, such as an API in the code with a real id, and then decide.",
+            )
         try:
             for request in requests:
                 parse(request)
             answers = json.dumps(self._past.ask(requests), ensure_ascii=False)
         except (ValueError, JobError) as error:
             return Check(False, str(error))
-        with self.lab.box(patch, extras={BEFORE: f"[{answers}]".encode()}) as clean:
+        with self._clean.box(patch, extras={BEFORE: f"[{answers}]".encode()}) as clean:
             output, results = self._compare(clean)
         if results is None:
             return Check(False, output)
         if not any(page["diff"] for page in results[0]):
+            self._tried.add(tag)
             return Check(
                 False,
                 "Both versions give the same answers to these. Try other requests, or finish with "
                 "the line `TRY: none`.",
             )
-        note = field("WHY", text) or requests[0]
+        note = field("WHY", text) or prose(text) or requests[0]
         return Walk("\n".join(requests), output, note, answers=answers)
 
     def object(self, case: Proof, found: Sequence[Proof], box: Sandbox) -> str:
@@ -312,10 +406,13 @@ def _is_asset(page: dict[str, Any]) -> bool:
     return any(re.match(kinds, line) for line in page["head"] or ())
 
 
-def _tools(settings: dict[str, Any]) -> dict[str, bytes]:
-    """คำสั่ง pages ที่ทุกคอนเทนเนอร์ของงานนี้ต้องมี วางไว้นอก repo"""
+def _equip(settings: dict[str, Any], server: SqlServer | None) -> dict[str, Any]:
+    """ของที่ทุกคอนเทนเนอร์ของงานนี้ต้องมี คือคำสั่ง pages กับทางไปหาฐานข้อมูล"""
     folder = Path(__file__).parent / "pages"
-    tools = {f"/opt/yok/pages/{path.name}": path.read_bytes() for path in folder.glob("*.py")}
-    tools["/usr/local/bin/pages"] = b'#!/bin/sh\nPYTHONPATH=/opt/yok exec python3 -m pages "$@"\n'
-    tools[SETTINGS] = json.dumps(settings).encode()
-    return tools
+    files = {f"/opt/yok/pages/{path.name}": path.read_bytes() for path in folder.glob("*.py")}
+    files["/usr/local/bin/pages"] = b'#!/bin/sh\nPYTHONPATH=/opt/yok exec python3 -m pages "$@"\n'
+    files[prompts.NOTES] = (Path(__file__).parent / "notes.md").read_bytes()
+    if server:
+        settings = {**settings, "sql": server.settings}
+    files[SETTINGS] = json.dumps(settings).encode()
+    return {"extras": files, "pipes": [server.pipe] if server else []}

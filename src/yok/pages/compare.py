@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from html import unescape
 from typing import Any
 
+NOTES = "/opt/yok/notes.md"  # เรื่องที่รู้กันอยู่แล้วว่า .NET รุ่นใหม่ทำไม่เหมือนเดิม
 TOO_BIG = 2_000_000
 TEXT = re.compile(r"text/|json|xml|javascript")
 
@@ -21,13 +22,18 @@ SKIP_ON_ERROR = SKIP | {"cache-control", "expires", "pragma"}
 
 
 def describe(
-    hops: Sequence[str], status: int, headers: dict[str, str], body: bytes
+    hops: Sequence[str],
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    cookies: Sequence[str] = (),
 ) -> dict[str, Any]:
     """คำตอบหนึ่งอัน path คือถูกส่งต่อไปไหนบ้างจนได้สถานะอะไร นอกนั้นเป็นหัวจดหมายกับเนื้อหา"""
     skip = SKIP_ON_ERROR if status >= 400 else SKIP
     head = [f"{name}: {value}" for name, value in sorted(headers.items()) if name not in skip]
     # .NET เปลี่ยนชื่อชนิดไฟล์ .js เอง เบราว์เซอร์เข้าใจทั้งสองชื่อ
     head = [re.sub(r"\w+/(x-)?javascript", "text/javascript", line) for line in head]
+    head += sorted({f"cookie: {_cookie(cookie)}" for cookie in cookies})
     kind = headers.get("content-type", "")
     return {
         "status": status,
@@ -35,6 +41,18 @@ def describe(
         "head": head,
         "body": _lines(body, kind),
     }
+
+
+def _cookie(text: str) -> str:
+    """ชื่อกับเงื่อนไขของ cookie เช่นใช้ได้เฉพาะ https ไม่ดูค่า เพราะถูกเข้ารหัสใหม่ทุกครั้ง"""
+    pair, *rules = (part.strip() for part in text.split(";"))
+    name, _, value = pair.partition("=")
+    # ท้ายชื่อนี้มาจากโฟลเดอร์ที่เว็บอยู่
+    name = re.sub(r"^(\.AspNetCore\.Antiforgery)\..*", r"\1", name)
+    if not value:
+        return f"{name}; removed"
+    kept = [re.sub(r"^expires=.*", "expires", rule.lower()) for rule in rules if rule]
+    return "; ".join([name, *sorted(kept)])
 
 
 def decode(body: bytes, kind: str) -> str | None:
@@ -183,7 +201,8 @@ def explain(old: str, results: Sequence[Sequence[dict[str, Any]]]) -> str:
         if page["diff"]:
             groups.setdefault(page["diff"], []).append(page["request"])
     same = len(pages) - sum(map(len, groups.values()))
-    parts = [f"{same} of {len(pages)} requests get the same answer as on {old}."]
+    hint = f" Look up what changed in {NOTES}." if groups else ""
+    parts = [f"{same} of {len(pages)} requests get the same answer as on {old}.{hint}"]
     for diff, requests in [*groups.items()][:MOST_GROUPS]:
         if len(requests) > MOST_NAMES:
             requests[MOST_NAMES:] = [

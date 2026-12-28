@@ -1,0 +1,21 @@
+@page "{id:int}"
+@model LeaveModel
+@{
+    ViewData["Title"] = "ใบลาเลขที่ " + Model.Leave.Id;
+}
+<dl>
+    <dt>ชื่อ</dt><dd>@Model.Leave.Employee.Name</dd>
+    <dt>ประเภท</dt><dd>@Model.Leave.Kind</dd>
+    <dt>ตั้งแต่</dt><dd>@Model.Leave.FirstDay.ToString("d MMMM yyyy")</dd>
+    <dt>ถึง</dt><dd>@Model.Leave.LastDay.ToString("d MMMM yyyy")</dd>
+    <dt>จำนวนวัน</dt><dd>@Model.Leave.Days</dd>
+    <dt>เหตุผล</dt><dd>@(Model.Leave.Reason ?? "-")</dd>
+    <dt>สถานะ</dt><dd>@Model.Leave.Status @Model.Leave.DecidedAt?.ToString("d MMM yyyy")</dd>
+</dl>
+@if (Model.Leave.DecidedAt == null)
+{
+    <form method="post">
+        <button name="Status" value="อนุมัติ">อนุมัติ</button>
+        <button name="Status" value="ไม่อนุมัติ">ไม่อนุมัติ</button>
+    </form>
+}

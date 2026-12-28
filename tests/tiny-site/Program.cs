@@ -7,6 +7,7 @@ IResult Page(string body) => Results.Content($"<html><body>{body}</body></html>"
 app.MapGet("/", () => Page($"""
     <a href="/list">รายการ</a> <a href="/gone">ลิงก์เสีย</a> <a href="https://example.com/">เว็บอื่น</a>
     <p>เปิดเมื่อ {DateTime.Now:d/M/yyyy HH:mm:ss} รหัส {Guid.NewGuid()}</p>
+    <p>เร็วกว่า UTC {DateTimeOffset.Now.Offset}</p>
     """));
 
 app.MapGet("/list", () => Page($"""
@@ -28,7 +29,8 @@ app.MapPost("/add", (HttpRequest request) =>
     return Results.Redirect("/list");
 });
 
-// ไม่มีหน้าไหนลิงก์มาที่นี่
-app.MapGet("/api/count", () => new { count = names.Count, open = TimeSpan.FromDays(2) });
+// ไม่มีหน้าไหนลิงก์มาที่สองอันนี้ อันแรกอ่านที่อยู่จากโค้ดได้ อันหลังต้องคิดเอาเอง
+app.MapGet("/api/names", () => names);
+app.MapGet(string.Join('/', "", "api", "count"), () => new { count = names.Count, open = TimeSpan.FromDays(2) });
 
 app.Run();

@@ -6,9 +6,11 @@ namespace LoanDesk
 {
     /// <summary>จอหน้าห้องยืมของเรียกทุกนาที แล้วโชว์ length.days ว่ายืมไปกี่วัน</summary>
     [ApiController]
-    [Route("api/loans")]
+    [Route(LoansController.Address)]
     public class LoansController : ControllerBase
     {
+        public const string Address = "api/loans";
+
         private readonly LoanContext _db;
 
         public LoansController(LoanContext db) => _db = db;

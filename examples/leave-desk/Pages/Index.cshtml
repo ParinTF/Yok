@@ -1,0 +1,29 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "ใบลาทั้งหมด";
+}
+<form method="get">
+    @foreach (var department in Model.Departments)
+    {
+        <label>
+            <input type="checkbox" name="Department" value="@department.Id" checked="@Model.Department.Contains(department.Id)" />
+            @department.Name
+        </label>
+    }
+    <button>ดู</button>
+</form>
+<table>
+    <tr><th>ชื่อ</th><th>แผนก</th><th>ประเภท</th><th>วันที่</th><th>จำนวนวัน</th><th>สถานะ</th></tr>
+    @foreach (var leave in Model.Leaves)
+    {
+        <tr>
+            <td><a asp-page="/Leave" asp-route-id="@leave.Id">@leave.Employee.Name</a></td>
+            <td>@leave.Employee.Department.Name</td>
+            <td>@leave.Kind</td>
+            <td>@leave.FirstDay.ToString("d MMM yyyy") - @leave.LastDay.ToString("d MMM yyyy")</td>
+            <td>@leave.Days</td>
+            <td>@leave.Status</td>
+        </tr>
+    }
+</table>
