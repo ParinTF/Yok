@@ -4,16 +4,17 @@
 
 [![test](https://github.com/ParinTF/Yok/actions/workflows/test.yml/badge.svg)](https://github.com/ParinTF/Yok/actions/workflows/test.yml)
 
-AI agents that have to prove their work. yok does two jobs:
+AI agents that have to prove their work. yok does three jobs:
 
-- **Fix a bug.** Describe it in plain words. An agent writes a test that fails because of the bug, and others race to make it pass.
+- **Fix a bug.** Describe it in plain words. One agent writes a test that fails because of the bug, another makes it pass, and a third tries to break the result.
+- **Add something new.** Say what you want. The test comes first here too, and says when it is done.
 - **Upgrade a .NET site.** yok records what the site answers on .NET Core 3.1 and what it saves in SQL Server. Agents then move the code to .NET 10 until both are the same.
 
-Several agents can race, another one tries to break what they made, and you get the smallest change that survives. Your files are not touched until you say so.
+Several teams can do the same job without seeing each other. Then every test that any of them wrote is run on every answer. If one answer passes them all, yok says that it is sure. If none does, it says that too, and shows what the teams disagree on. Your files are not touched until you say so.
 
-![An upgrade in the yok web page: the new version builds, but four of eleven pages show a different year](docs/upgrade.png)
+![Five teams in the yok web page, above a table of which answer passes which test](docs/teams.png)
 
-This is the upgrade demo after the first build that passed. Changing two version numbers was enough for the compiler, but on a site in Thai the date field went from the Buddhist year 2570 to 2027, without any error. The agent has to put that back before its work counts.
+This is a real run with an open model. A new cart shows the items of the previous customer. Teams 1 and 4 fixed that and stopped. The reviewers of the other three noticed that a cart also changes the list it was loaded from, and their tests fail on those two answers (red crosses). yok took the answer of team 2 and said that it was sure.
 
 The name comes from ยกเครื่อง, Thai for overhauling an engine. The interface is in Thai.
 
@@ -40,13 +41,13 @@ To see it without cloning anything: `uvx --from git+https://github.com/ParinTF/Y
 ANTHROPIC_API_KEY=your-key
 ```
 
-**With an open model on your own machine.** No key, and no code leaves the machine. Start a server that speaks the OpenAI API, such as [llama.cpp](https://github.com/ggml-org/llama.cpp). This model runs without a graphics card on a machine with 16 GB of memory:
+**With an open model on your own machine.** No key, and no code leaves the machine. Start a server that speaks the OpenAI API, such as [llama.cpp](https://github.com/ggml-org/llama.cpp). This model runs without a graphics card on a machine with 16 GB of memory. It needs 24 GB of disk, because it looks words up in a table that does not have to be in memory:
 
 ```
-llama-server -hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ3_XXS --no-mmproj --jinja --port 8080 -c 40960 -n 6000 --reasoning-budget 2048
+llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS --no-mmproj --jinja --port 8080 -c 40960 -n 6000 --reasoning-budget 2048 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU
 ```
 
-In the commands below, leave out `--env-file .env` and add `--base-url http://localhost:8080/v1 --model qwen3.6`. [How good is it](#how-good-is-it) shows what to expect.
+In the commands below, leave out `--env-file .env` and add `--base-url http://localhost:8080/v1 --model qwen4 --review-tokens 6000`. [How good is it](#how-good-is-it) shows what to expect.
 
 ### Fix a bug
 
@@ -58,13 +59,29 @@ uv run --env-file .env yok fix my-shop "Buying exactly 10 items gives no discoun
 uv run yok apply
 ```
 
-With `--critic` another agent looks for mistakes before you see the result. It takes longer, and it is [worth the wait](#how-good-is-it).
+With `--critic` another agent looks for mistakes before you see the result. It takes longer, and it is worth the wait.
 
 ![A finished bug fix in the yok web page](docs/demo.png)
 
 This is the demo of the same bug. The first fixer (pink) passed every test with a sloppy change. The reviewer then showed that 9 items had started getting the discount too, and sent it back (red cross). The second fixer (yellow) won with a two-line change.
 
-The first time it sees a repository, yok installs what the tests need, based on `requirements.txt`, `pyproject.toml` or `.csproj` files, and keeps the result as an image. For other languages, pass `--image` and `--setup`.
+The first time it sees a repository, yok installs what the tests need and keeps the result as an image. It knows Python, TypeScript and JavaScript with npm, pnpm or yarn, Go, and C#. For other languages, pass `--image` and `--setup`.
+
+### Add something new
+
+```
+uv run --env-file .env yok add my-shop "Coupon NEW50 takes 50 baht off when the total is 300 or more" --critic
+```
+
+Give real numbers and say what should happen when it is refused, because the test is written from what you say.
+
+### Let several teams do it
+
+```
+uv run --env-file .env yok fix my-shop "Buying exactly 10 items gives no discount" --teams 3
+```
+
+A team is a test writer, a fixer and a reviewer. For something new the teams first agree on names, so that they can run each other's tests. Nobody asks you about the tests here, so look at the table in the result: a row that some answers fail is where the request was not clear, or where most of them missed something.
 
 ### Upgrade a site
 
@@ -72,6 +89,10 @@ The first time it sees a repository, yok installs what the tests need, based on 
 uv run --env-file .env yok upgrade path/to/repo --beast
 uv run yok apply
 ```
+
+![An upgrade in the yok web page: the new version builds, but four of eleven pages show a different year](docs/upgrade.png)
+
+This is the upgrade demo after the first build that passed. Changing two version numbers was enough for the compiler, but on a site in Thai the date field went from the Buddhist year 2570 to 2027, without any error. The agent has to put that back before its work counts.
 
 yok follows every link, sends every form it finds, empty and filled in, and tries the addresses it can read from the code, such as an API that only JavaScript calls. The repository does not need any tests. If it has some that pass on the old version, they have to pass on the new one too. The agents also get [notes](src/yok/notes.md) on what is known to change between the versions.
 
@@ -93,7 +114,7 @@ uv run --env-file .env yok upgrade path/to/repo --db database.sql --accept-eula
 
 yok opens SQL Server Developer in a container, points the connection strings in `appsettings*.json` there and gives every run a fresh copy of the data. What the site saves is compared row by row, so a change that no page shows is found too. `--accept-eula` says that you accept [Microsoft's terms](https://go.microsoft.com/fwlink/?LinkId=746388). There is a site to try it on in [`examples/leave-desk`](examples/leave-desk).
 
-### For both
+### For all of them
 
 | To | Add |
 |---|---|
@@ -102,21 +123,25 @@ yok opens SQL Server Developer in a container, points the connection strings in 
 | Do both | `--beast` |
 | Watch it live in the browser | `--web` |
 | Race different models | `--racers 2 --model claude-sonnet-5-6 --model claude-opus-5-6` |
-| Use a model you host yourself | `--base-url http://localhost:8080/v1 --model qwen3.6` |
+| Use a model you host yourself | `--base-url http://localhost:8080/v1 --model qwen4` |
 
-## Give it a bug from your phone
+## Give it a job from your phone
 
-[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then does the work on GitHub's machines. It answers in the issue with what it changed, the evidence, a link to review and a replay of every step that opens on the phone.
+[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub, and stops waiting once three are done. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
 
-It uses the secret `ANTHROPIC_API_KEY` if there is one. Without it, the open model from above runs on the CPU of the runner, which is free for public repositories. That takes about half an hour for a small bug and up to a few hours for a hard one. Only the owner can start it with the form, and only people with rights in the repository can add a label.
+If it is not what you meant, or you want more, reply in the issue. yok goes on from there and updates the same pull request.
 
-For your own repository, add this as `.github/workflows/yok.yml` and create a label named `yok`:
+It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes about half an hour for a bug, sometimes an hour. Something new takes a little longer. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
+
+For your own repository, add this as `.github/workflows/yok.yml` and create a label named `yok`. An issue that also has GitHub's label `enhancement` asks for something new, any other reports a bug:
 
 ```yaml
 name: yok
 on:
   issues:
     types: [labeled]
+  issue_comment:
+    types: [created]
 jobs:
   fix:
     uses: ParinTF/Yok/.github/workflows/issue.yml@main
@@ -131,32 +156,38 @@ The same works from your own machine with [gh](https://cli.github.com) logged in
 
 ## How good is it?
 
-The folder [`exam`](exam) has 17 tasks with known answers: bugs in Python and C#, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. Two open models did every task twice, on GitHub's free machines, which have no graphics card. This is how many they got right:
+The folder [`exam`](exam) has 37 tasks with known answers: 28 bugs in Python, C#, TypeScript and Go, seven things to add, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. In most of the bugs the same mistake also sits somewhere that the report does not mention, and only the code or its comments give it away.
 
-| | 11 tasks used while building yok | 6 harder tasks written afterwards | Minutes per task |
-|---|---|---|---|
-| Qwen3.6 35B, alone | 14 of 22 | 3 of 12 | 33 |
-| Qwen3.6 35B, with `--critic` | 21 of 22 | 4 of 11 | 76 |
-| gpt-oss 20B, alone | 15 of 22 | 1 of 12 | 21 |
-| gpt-oss 20B, with `--critic` | 18 of 22 | 6 of 12 | 53 |
+The open model from above did them on GitHub's free machines, the way the form does it: five teams, judged when three are done.
 
-One of the runs in the second row had not finished after four hours and counts as not right. Another is missing, because Docker Hub was down when it started.
+| | Right | yok was sure | Of those, right | Minutes on average |
+|---|---|---|---|---|
+| 28 bugs | 24 | 18 | 16 | 29 |
+| 7 things to add | 5 | 4 | 4 | 40 |
 
-The second column is the fairer one. The instructions for the agents were improved while watching the first set, and no result of the second set was seen before these numbers. In each of those six the same mistake also shows up somewhere the report does not mention, but the documentation gives it away.
+Opening the machines and judging adds about five minutes. The workflow always downloads the same version of the model, because files can change behind their name. A single team was right 79% of the time, and cannot tell when it is not. One agent with a reviewer did both upgrades twice. All four came out right, in 42 to 80 minutes.
 
-Nearly everything else was a wrong answer that yok let through, because no test it had could tell. So read what was changed before you use it, above all with a small model.
+The version before this one was a single agent with a reviewer, and an older model, Qwen3.6 35B:
 
-![A real run played back in ten seconds: the reviewer sends the fix back twice before it is accepted](docs/review.gif)
+| | Before | Now |
+|---|---|---|
+| 15 bugs that it was measured with then | 21 of 29 runs | 13 of 15 |
+| Nine bugs that it had never seen | 4 of 9 | 9 of 9 |
+| Minutes on average | 78 | 29 |
 
-This is one of the runs with a reviewer. A new cart shows the items of the previous customer. The first fix solves that, but adding to a cart still changes the list it was loaded from. After the second fix it still changes the items in that list. The reviewer proves both with a test.
+These numbers are a little too good. The instructions for the agents were improved while watching most of these tasks, and how the judge chooses was settled on all of them. Eight tasks were new to the agents the first time they were measured. All eight came out right then, and yok was sure of six.
 
-To measure another model, run `uv run yok exam --critic` with the options for that model, or start the `exam` workflow in the Actions tab. Claude has not been measured yet, because that needs an API key.
+The things to add were run several times while the planning was changed. The table shows the last round, and earlier ones had three to six right. One answer key was corrected on the way: it refused a CSV file with quotes around every value, which is valid.
+
+When yok was sure and wrong, every team had overlooked the same thing. So read what was changed before you use it, above all with a small model.
+
+To measure another model, run `uv run yok exam --teams 3` with the options for that model, or start the `exam` workflow in the Actions tab. Claude has not been measured yet, because that needs an API key.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  bug([Bug report]) --> tester[Test writer]
+  bug([Bug or wish]) --> tester[Test writer]
   tester -->|failing test| you{You agree?}
   you -->|change it| tester
   you -->|yes| fixers[Fixers, one container each]
@@ -165,10 +196,11 @@ flowchart LR
   fixers -->|passes in a clean copy| critic[Reviewer]
   critic -->|a case that is still wrong| fixers
   critic -->|nothing found| judge[Judge]
+  others([The same from other teams]) --> judge
   judge --> patch([Patch or pull request])
 ```
 
-Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with different instructions: ask the model, run the one bash block it sends, return the output, repeat. What counts as done is ordinary code, in [`bugs.py`](src/yok/bugs.py) and [`upgrade.py`](src/yok/upgrade.py). So is the judge.
+Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with different instructions: ask the model, run the commands it sends, return the output, repeat. What counts as done is ordinary code, in [`bugs.py`](src/yok/bugs.py) and [`upgrade.py`](src/yok/upgrade.py). So is the judge, in [`teams.py`](src/yok/teams.py).
 
 ## Decisions worth explaining
 
@@ -180,13 +212,23 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 **The reviewer needs evidence too.** For a bug it has to bring a test that fails. For an upgrade it has to name a request, which yok sends to both versions. In the demo it reads the code and finds an API that yok had not found by itself.
 
+**Several teams, because one cannot see what it missed.** A model that overlooks something overlooks it twice, in the test and in the code, so its own test passes. Another team that works apart often catches it.
+
+**Agreement counts, not just passed tests.** The judge runs every test on every answer. Answers that pass exactly the same tests form a group, and the group with the most answers times passed tests wins, as in [CodeT](https://arxiv.org/abs/2207.10397). Otherwise a team that misunderstood the request could win with a test that only its own answer passes. Within the group the judge takes the answer that touches the most existing files, because a mistake that only one team noticed in another file is usually real. If there are several, it prefers one that its own team finished checking. It says "sure" only when that answer passes the tests of at least two teams without exception, its own team had finished checking it, and no other answer in the group changed a file that it left alone.
+
+**Every team keeps its reviewer.** Of the answers that three teams were sure of, about 10% were wrong on the tasks above. Without the tests that the reviewers wrote it would have been 14%, and waiting for more teams would not have helped. With them, five teams get it down to 7%.
+
+**The plan settles names and nothing else.** Before the teams build something new they agree on names and types, so that they can run each other's tests. The planner used to write more than that. Once it said how to sort, and was wrong. All five teams followed it, and yok was sure. Now every team has to read everything else in the request for itself.
+
+**A comment is a promise.** Five reviewers in a row read a comment that said a list would not be changed, and none of them tried it. So yok pulls such sentences out of the code, shows them to the fixers, and lets the reviewer of every team start with a different one. On ten fixes that were only half right, reviewers used to name what was still wrong 64% of the time. With the list it is 82%.
+
 **The reviewer can be wrong.** A fixer may argue that something should stay different. That does not block the work, but it is listed in the report for a person to settle. A page that crashes cannot be argued away.
 
-**So can the test.** Small models sometimes write a test that asks for the wrong thing, and a fixer that has to pass it then breaks correct code. If a fixer objects, the test writer looks again. A corrected test still has to fail on the old code, and the report says that it was changed and why.
+**So can the test.** Small models sometimes write a test that asks for the wrong thing, and a fixer that has to pass it then breaks correct code. If a fixer objects, the test writer looks again and can try the corrected test on the fixer's work. The test still has to fail on the old code, and the report says that it was changed and why. Between teams, a test that no answer passes and that its own team called wrong does not count, but the report lists it.
 
 **Every reviewer's case is used on every fixer.** Before choosing a winner, the judge runs all the cases found in the race against all the results. The smallest patch in the upgrade demo loses this way.
 
-**One tool, plain text.** Models reply with a bash block instead of using a tool-calling API. That keeps small self-hosted models usable.
+**One tool.** Models can run bash and nothing else. A server that offers tool calling gets it as a tool, and any other gets it as a block in plain text, so small models that you host yourself work too.
 
 **Limits on damage.** Containers have no network, no extra privileges, and limits on memory, processes and time. During an upgrade they can reach NuGet and the package sources the repository already names, through a gate that refuses everything else. Text from GitHub issues can come from anyone, so those jobs may not touch `.github/`, where a new workflow would run as soon as it was pushed.
 
@@ -196,7 +238,7 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 [Miniblog.Core](https://github.com/madskristensen/Miniblog.Core) at `b911eea`, logged in, 44 requests. The first version that compiled crashed on 33 of them: one package called code that .NET 10 no longer has, and another needed a library that used to come along by itself. In the end 34 answers were identical. The other 10 were left for a person, all for the same reason: the old HTML minifier garbles the `+` in a share link and the new one does not. Along the way the reviewer asked both versions for `/serviceworker` and caught a package update that had changed it.
 
-As in the demos, the agents' replies in that run were written in advance. It shows that the checks work on code yok has never seen. The two open models from above could not do this upgrade by themselves. Qwen was stopped after 60 steps and almost three hours, gpt-oss after four hours, and neither had code that compiled.
+As in the demos, the agents' replies in that run were written in advance. It shows that the checks work on code yok has never seen. Two older open models could not do this upgrade by themselves. Qwen3.6 35B was stopped after 60 steps and almost three hours, gpt-oss 20B after four hours, and neither had code that compiled.
 
 ## Limits
 
