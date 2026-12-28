@@ -24,6 +24,8 @@ runs:
       shell: bash
       env:
         MODEL: ${{ inputs.model || 'unsloth/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf' }}
+        # Files on Hugging Face can be replaced under the same name, and then the answers change too
+        REVISION: ${{ !inputs.model && '3260a77d6f04ad2a5b227b1915b6a1d148140fad' || 'main' }}
         CONTEXT: ${{ inputs.context }}
         EFFORT: ${{ inputs.effort }}
         BUILD: b13741
@@ -41,7 +43,7 @@ runs:
         for part in $(seq "$(grep -oP '(?<=-of-)\d+' <<< "$file" || echo 1)"); do
           one="${file/-00001-of-/-$(printf %05d "$part")-of-}"
           curl -fL --retry 5 --no-progress-meter -o "$(basename "$one")" \
-            "https://huggingface.co/$owner/$name/resolve/main/$one?download=true" &
+            "https://huggingface.co/$owner/$name/resolve/$REVISION/$one?download=true" &
         done
         wait
         first="$PWD/$(basename "$file")"
