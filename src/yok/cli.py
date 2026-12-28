@@ -16,6 +16,7 @@ from rich.text import Text
 
 from . import bugs, demo, demo_upgrade, exam, github, models, session, upgrade, web
 from .agents import ModelFor, Proof
+from .report import objections
 from .sandbox import SandboxError
 from .sqlserver import TERMS
 from .view import View
@@ -193,13 +194,26 @@ def _handle_issue(
 ) -> str:
     issue = github.read(repo, number)
     view.console.print(f"\n#{issue.number} {issue.title}")
-    with github.checkout(repo) as folder:
-        result = bugs.run(_job(args, folder, issue.text), _model_for(args), approve, view)
-        view.finish(result)
-        if not result.winner:
-            return ""
-        url = github.open_pull_request(folder, issue, result.folder)
-    view.console.print(Text(f"เปิด PR แล้ว {url}", "bold green"))
+
+    def tell(text: str) -> None:
+        if args.comment:
+            github.comment(issue, text)
+
+    tell("รับเรื่องแล้ว กำลังทำอยู่")
+    try:
+        with github.checkout(repo) as folder:
+            job = _job(args, issue.place(folder), issue.text)
+            result = bugs.run(job, _model_for(args), approve, view)
+            view.finish(result)
+            url = github.open_pull_request(folder, issue, result.folder) if result.winner else ""
+    except Exception as error:
+        tell(f"ทำไม่สำเร็จ\n\n```\n{error}\n```")
+        raise
+    if not url:
+        tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *objections(result)]))
+        return ""
+    tell(f"แก้แล้ว [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{github.story(result.folder)}")
+    view.console.print(Text(f"เปิดดูได้ที่ {url}", "bold green"))
     return url
 
 
@@ -399,6 +413,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     issue.add_argument("issue", help="เช่น owner/repo#12 หรือลิงก์ของ issue")
     issue.add_argument("--yes", action="store_true", help="ไม่ต้องถามก่อนใช้เทสต์ที่ AI เขียน")
+    issue.add_argument("--comment", action="store_true", help="ตอบความคืบหน้าไว้ใน issue ด้วย")
     issue.set_defaults(action=_issue)
 
     watch = commands.add_parser(
@@ -408,6 +423,7 @@ def _parser() -> argparse.ArgumentParser:
     watch.add_argument("--label", default="yok", help="รับเฉพาะ issue ที่ติดป้ายนี้")
     watch.add_argument("--every", type=int, default=60, help="เช็กทุกกี่วินาที")
     watch.add_argument("--once", action="store_true", help="เช็กรอบเดียวแล้วจบ")
+    watch.add_argument("--comment", action="store_true", help="ตอบความคืบหน้าไว้ใน issue ด้วย")
     watch.set_defaults(action=_watch)
     return parser
 

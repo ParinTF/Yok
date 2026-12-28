@@ -1,0 +1,57 @@
+# Give yok a bug from a phone: open an issue with the form, or put the label "yok" on any issue.
+name: issue
+
+on:
+  issues:
+    types: [opened, labeled]
+  # Other repositories can call this workflow from their own, see the README
+  workflow_call:
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: issue-${{ github.event.issue.number }}
+
+jobs:
+  fix:
+    # Only people with rights in the repository can add a label. Without one, only the owner counts.
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'yok') ||
+      (github.event.action == 'opened' && github.event.issue.author_association == 'OWNER' &&
+      startsWith(github.event.issue.title, 'yok:') &&
+      !contains(github.event.issue.labels.*.name, 'yok'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.repository }}#${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ParinTF/Yok
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - if: env.ANTHROPIC_API_KEY == ''
+        id: open
+        uses: ./.github/actions/open-model
+      - id: yok
+        run: uv run yok issue "$ISSUE" --yes --comment --critic ${{ steps.open.outputs.options }}
+      - if: always()
+        run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: runs
+          path: runs
+          if-no-files-found: ignore
+      - if: failure() && steps.yok.conclusion == 'skipped'
+        run: >-
+          gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"
+          --body "เปิด AI ไม่ขึ้น ดูเหตุผลได้ที่ $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -27,7 +27,11 @@ elif args[:2] == ["issue", "list"]:
     print(json.dumps([{{"number": int(n)}} for n, i in issues.items() if label in i["labels"]]))
 elif args[:2] == ["repo", "clone"]:
     subprocess.run(["git", "clone", "-q", home + "/remote.git", args[3]], check=True)
+elif args[:2] == ["issue", "comment"]:
+    pass
 elif args[:2] == ["pr", "create"]:
+    if os.path.exists(home + "/no-pr"):
+        sys.exit("GitHub Actions is not permitted to create or approve pull requests")
     print("https://github.com/me/shop/pull/7")
 else:
     sys.exit("unknown: " + " ".join(args))
@@ -105,6 +109,44 @@ def test_issue_becomes_a_pull_request(image, hub, tmp_path, monkeypatch):
     assert changed == ["shop/pricing.py", "tests/test_ten_pieces.py"]
     assert "qty >= BULK_QTY" in git("show", f"{branch}:shop/pricing.py", cwd=remote)
     assert "yok (AI)" in git("log", "-1", "--format=%an", branch, cwd=remote)
+
+
+FORM = "### โฟลเดอร์\n\nparts/shop\n\n### อาการ\n\nลูกค้าโทรมาบ่น\n"
+
+
+def test_an_issue_can_point_at_a_folder_and_drop_the_form_headings(tmp_path):
+    issue = github.Issue("me/shop", 1, "yok: ส่วนลดหาย", FORM)
+    assert issue.text == "ส่วนลดหาย\n\nลูกค้าโทรมาบ่น" and issue.fix_title == "แก้ #1: ส่วนลดหาย"
+    assert github.Issue("me/shop", 2, "yok:", FORM).fix_title == "แก้ #2: ลูกค้าโทรมาบ่น"
+    (tmp_path / "parts" / "shop").mkdir(parents=True)
+    assert issue.place(tmp_path) == tmp_path / "parts" / "shop"
+    assert github.Issue("me/shop", 1, "x", "").place(tmp_path) == tmp_path
+    for folder in ("../", "/etc", "missing"):
+        with pytest.raises(github.GitHubError, match="ไม่พบโฟลเดอร์"):
+            github.Issue("me/shop", 1, "x", f"### Folder\n\n{folder}").place(tmp_path / "parts")
+
+
+def test_progress_is_told_in_the_issue_even_without_the_right_to_open_a_pull_request(
+    image, hub, tmp_path, monkeypatch
+):
+    (hub / "no-pr").touch()
+    monkeypatch.setenv("GITHUB_RUN_ID", "77")
+    play(monkeypatch, [FIXED, "เงื่อนไขผิด\n\nTASK_DONE"])
+    out = ["--out", str(tmp_path / "runs")]
+    assert cli.main(["issue", "me/shop#12", "--yes", "--comment", *out]) == 0
+    start, end = (args[-1] for args in calls(hub, "issue", "comment"))
+    assert "กำลังทำอยู่" in start and "me/shop/actions/runs/77" in start
+    assert "https://github.com/me/shop/compare/main...yok/issue-12-" in end
+    assert "quick_pull=1" in end and "Fixes+%2312" in end
+    # อ่านจบในมือถือได้เลย ทั้งเหตุผล หลักฐาน และโค้ดที่เปลี่ยน
+    assert "เงื่อนไขผิด" in end and "ล้มก่อนแก้และผ่านหลังแก้" in end and "+    if qty >=" in end
+
+
+def test_failure_is_told_in_the_issue_too(image, hub, tmp_path, monkeypatch):
+    play(monkeypatch, [])
+    out = ["--out", str(tmp_path / "runs")]
+    assert cli.main(["issue", "me/shop#12", "--yes", "--comment", *out]) == 2
+    assert "บทของโมเดลปลอมหมดแล้ว" in calls(hub, "issue", "comment")[-1][-1]
 
 
 def test_never_pushes_changes_to_workflows(image, hub, tmp_path, monkeypatch, capsys):

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlencode
 
 from .session import apply
 
@@ -23,9 +25,15 @@ ISSUE = re.compile(r"^(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\
 # workflow รันทันทีที่ push และเห็นความลับของ repo จึงไม่ยอมให้ AI แตะ แม้มีคนตรวจ PR ทีหลัง
 FORBIDDEN = ".github/"
 
+MOST_LINES = 120  # patch ที่ยาวกว่านี้ไปอ่านในหน้าเทียบของ GitHub ดีกว่า
+
 
 class GitHubError(RuntimeError):
     """คุยกับ GitHub ไม่สำเร็จ"""
+
+
+# ช่องในแบบฟอร์มของ issue ที่บอกว่าโค้ดอยู่โฟลเดอร์ไหนของ repo
+FOLDER = re.compile(r"^### (?:โฟลเดอร์|Folder)[ \t]*\n+(.+)\n*", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -37,7 +45,22 @@ class Issue:
 
     @property
     def text(self) -> str:
-        return f"{self.title}\n\n{self.body}".strip()
+        """สิ่งที่คนเล่า ไม่รวมส่วนที่เขียนไว้บอกโปรแกรม"""
+        title = re.sub(r"^yok:\s*", "", self.title, flags=re.IGNORECASE)
+        body = re.sub(r"^### .*$", "", FOLDER.sub("", self.body), flags=re.MULTILINE)
+        return f"{title}\n\n{body.strip()}".strip()
+
+    @property
+    def fix_title(self) -> str:
+        return f"แก้ #{self.number}: {(self.text or self.title).splitlines()[0]}"[:100]
+
+    def place(self, checkout: Path) -> Path:
+        """โฟลเดอร์ที่ issue นี้พูดถึง"""
+        found = FOLDER.search(self.body)
+        folder = (checkout / (found[1].strip().strip("/`") if found else "")).resolve()
+        if not folder.is_dir() or not folder.is_relative_to(checkout.resolve()):
+            raise GitHubError(f"ไม่พบโฟลเดอร์ {found[1].strip()} ใน {self.repo}")
+        return folder
 
 
 class Seen:
@@ -68,6 +91,24 @@ def read(repo: str, number: int) -> Issue:
     return Issue(repo, number, data["title"], data["body"])
 
 
+def comment(issue: Issue, text: str) -> None:
+    """ตอบใน issue ให้คนที่รออยู่เห็น"""
+    where = [str(issue.number), "--repo", issue.repo]
+    if run := os.environ.get("GITHUB_RUN_ID"):  # กำลังรันบน GitHub Actions
+        text += f"\n\n[ดูทุกขั้นที่ทำ](https://github.com/{issue.repo}/actions/runs/{run})"
+    _gh("issue", "comment", *where, "--body", _quiet(text))
+
+
+def story(result: Path) -> str:
+    """สิ่งที่แก้กับหลักฐาน อ่านจบได้ในมือถือโดยไม่ต้องเปิดหน้าอื่น"""
+    report = (result / "report.md").read_text(encoding="utf-8")
+    patch = (result / "patch.diff").read_text(encoding="utf-8", errors="replace")
+    text = report[report.index("## สิ่งที่แก้") :]
+    if patch.count("\n") <= MOST_LINES:
+        text += f"\n````diff\n{patch.strip()}\n````"
+    return text
+
+
 def waiting(repo: str, label: str) -> list[int]:
     """เลขของ issue ที่ยังเปิดอยู่และติดป้ายนี้ เก่าสุดก่อน"""
     options = ["--label", label, "--state", "open", "--limit", "50", "--json", "number"]
@@ -87,19 +128,22 @@ def checkout(repo: str) -> Iterator[Path]:
 
 
 def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
-    """ใส่ patch ลงใน branch ใหม่ push แล้วเปิด PR พร้อมรายงานหลักฐาน คืนลิงก์ของ PR"""
+    """ใส่ patch ลงใน branch ใหม่ push แล้วเปิด PR พร้อมรายงานหลักฐาน คืนลิงก์ของ PR
+
+    ใน GitHub Actions เจ้าของ repo ต้องเปิดสิทธิ์ให้ workflow สร้าง PR ก่อน ถ้ายังไม่เปิดจะคืนลิงก์ที่กด
+    สร้าง PR เองได้แทน
+    """
     base = _git(folder, "rev-parse", "--abbrev-ref", "HEAD")
     branch = f"yok/issue-{issue.number}-{datetime.now():%m%d%H%M%S}"
     _git(folder, "switch", "--create", branch)
-    apply(result, folder)
+    apply(result, issue.place(folder))
     _git(folder, "add", "--all")
     names = _git(folder, "diff", "--cached", "--name-only", "-z").split("\0")
     if any(name.startswith(FORBIDDEN) for name in names):
         raise GitHubError(f"AI แก้ไฟล์ใน {FORBIDDEN} ซึ่งไม่อนุญาต เลยไม่เปิด PR ดูที่แก้ได้ใน {result}")
 
-    title = f"แก้ #{issue.number}: {issue.title}"[:100]
     who = ["-c", "user.name=yok (AI)", "-c", "user.email=yok@localhost"]
-    _git(folder, *who, "commit", "--quiet", "--message", title)
+    _git(folder, *who, "commit", "--quiet", "--message", issue.fix_title)
     login = "credential.https://github.com.helper"
     helper = ["-c", f"{login}=", "-c", f"{login}=!gh auth git-credential"]
     _git(folder, *helper, "push", "--quiet", "--set-upstream", "origin", branch)
@@ -109,7 +153,15 @@ def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
     note = "PR นี้เขียนโดย AI ผ่านเทสต์แล้ว แต่ยังต้องมีคนอ่านก่อนกดรับ"
     body.write_text(_quiet(f"{note}\n\nFixes #{issue.number}\n\n{report}"), encoding="utf-8")
     where = ["--repo", issue.repo, "--base", base, "--head", branch]
-    return _gh("pr", "create", *where, "--title", _quiet(title), "--body-file", str(body))
+    title = ["--title", _quiet(issue.fix_title)]
+    try:
+        return _gh("pr", "create", *where, *title, "--body-file", str(body))
+    except GitHubError as error:
+        if "not permitted to create" not in str(error):
+            raise
+        filled = {"title": issue.fix_title, "body": f"Fixes #{issue.number}"}
+        options = urlencode({"quick_pull": 1, **filled})
+        return f"https://github.com/{issue.repo}/compare/{base}...{branch}?{options}"
 
 
 def _quiet(text: str) -> str:
