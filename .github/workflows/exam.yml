@@ -1,0 +1,72 @@
+# Measure a model: it gets tasks with known answers, and is marked with tests it never sees.
+# Start it from the Actions tab. Without an API key it runs an open model on GitHub's own machines.
+name: exam
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: Names from the exam folder, separated by spaces. Empty means all of them
+      model:
+        description: A Claude model, if the secret ANTHROPIC_API_KEY is set
+        default: claude-sonnet-5-6
+      open_model:
+        description: Without that secret, a GGUF file on Hugging Face as owner/repository/file. Empty means the usual one
+      options:
+        description: More options for yok, such as --critic or --beast
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.list.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: list
+        env:
+          TASKS: ${{ inputs.tasks }}
+        run: echo "tasks=$(jq -cn '$ARGS.positional' --args ${TASKS:-$(ls exam)})" >> "$GITHUB_OUTPUT"
+
+  sit:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ${{ fromJSON(needs.list.outputs.tasks) }}
+    name: ${{ matrix.task }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPTIONS: ${{ inputs.options }}
+      MODEL: --model ${{ inputs.model }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - if: env.ANTHROPIC_API_KEY == ''
+        id: open
+        uses: ./.github/actions/open-model
+        with:
+          model: ${{ inputs.open_model }}
+      - run: uv run yok exam ${{ matrix.task }} ${{ steps.open.outputs.options || env.MODEL }} $OPTIONS
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.task }}
+          path: runs
+
+  result:
+    needs: sit
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: runs
+      - run: uv run yok exam --read runs/*/exam.json >> "$GITHUB_STEP_SUMMARY"

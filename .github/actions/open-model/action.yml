@@ -1,0 +1,49 @@
+name: Open model
+description: Run an open model on this machine's own CPU, so jobs work without an API key
+
+inputs:
+  model:
+    description: >-
+      A GGUF file on Hugging Face, as owner/repository/file. The one used when this is empty leaves
+      room for Docker on a 16 GB machine
+  context:
+    description: How many tokens one conversation may hold
+    default: "40960"
+
+outputs:
+  options:
+    description: What to add to a yok command to use this model
+    value: ${{ steps.start.outputs.options }}
+
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model || 'unsloth/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf' }}
+        CONTEXT: ${{ inputs.context }}
+        BUILD: b13733
+        ENOUGH: " That is enough thinking. I will write my reply now."
+      run: |
+        # Runners for private repositories have half of what the model needs
+        if [ "$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)" -lt 15 ]; then
+          echo "::error::Too little memory for an open model. Set the secret ANTHROPIC_API_KEY instead"
+          exit 1
+        fi
+        case "$(uname -m)" in aarch64) arch=arm64 ;; *) arch=x64 ;; esac
+        mkdir -p ~/open-model && cd ~/open-model
+        curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/$BUILD/llama-$BUILD-bin-ubuntu-$arch.tar.gz" | tar -xz
+        curl -fL --retry 5 --no-progress-meter -o model.gguf "https://huggingface.co/${MODEL%/*}/resolve/main/${MODEL##*/}?download=true"
+        cd "$(dirname "$(find . -name llama-server -type f | head -1)")"
+        # The memory left over is for the containers. Small models can think in circles, so stop that
+        LD_LIBRARY_PATH=. nohup ./llama-server -m ~/open-model/model.gguf -c "$CONTEXT" -np 1 -n 6000 \
+          --reasoning-budget 2048 --reasoning-budget-message "$ENOUGH" \
+          --jinja --port 8080 > ~/open-model/server.log 2>&1 &
+        echo "options=--base-url http://127.0.0.1:8080/v1 --model $(basename "$MODEL" .gguf)" >> "$GITHUB_OUTPUT"
+        for _ in $(seq 150); do
+          curl -sf http://127.0.0.1:8080/health > /dev/null && exit 0
+          sleep 2
+        done
+        tail -30 ~/open-model/server.log
+        exit 1

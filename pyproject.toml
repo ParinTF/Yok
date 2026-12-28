@@ -22,6 +22,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/yok"]
+exclude = ["**/bin/**", "**/obj/**"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"examples" = "yok/examples"
+"exam" = "yok/exam"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -29,6 +34,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+extend-exclude = ["exam", "examples"]  # broken on purpose
 # runs inside the .NET images, where Python may be as old as 3.8
 per-file-target-version = { "src/yok/{pages/*,gate,apply_patch}.py" = "py38" }
 

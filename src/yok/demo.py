@@ -12,7 +12,14 @@ from pathlib import Path
 from .agents import ModelFor
 from .models import Scripted
 
-EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+def _find(name: str) -> Path:
+    """ของที่มากับโปรแกรม ถ้าติดตั้งมาจะอยู่ข้างไฟล์นี้ ถ้าโหลด repo มาจะอยู่นอกสุด"""
+    here = Path(__file__).resolve().parent
+    return here / name if (here / name).is_dir() else here.parents[1] / name
+
+
+EXAMPLES, TASKS = _find("examples"), _find("exam")
 REPO = EXAMPLES / "buggy-shop"
 BUG = "ซื้อครบ 10 ชิ้นแล้วไม่ได้ส่วนลด"
 NOTE = "เดโมนี้ใช้คำตอบที่เขียนเตรียมไว้แทน AI แต่ทุกคำสั่งรันจริงใน Docker"

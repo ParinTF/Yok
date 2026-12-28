@@ -1,0 +1,5 @@
+# float เก็บทศนิยมไม่ตรง และ round() ของ Python ปัดครึ่งไปหาเลขคู่ ต้องใช้ Decimal
+kind = "bug"
+repo = "repo"
+ask = "ของราคา 118.50 บาท VAT ต้องเป็น 8.30 บาท แต่ใบกำกับภาษีขึ้น 8.29"
+hidden = "python -m unittest hidden_test"

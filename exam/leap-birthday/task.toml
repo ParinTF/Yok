@@ -1,0 +1,5 @@
+# ปีที่มี 29 ก.พ. ต้องยังเป็นวันที่ 29 ส่วนปีที่ไม่มี คำอธิบายบอกไว้แล้วว่าเป็นวันไหน
+kind = "bug"
+repo = "repo"
+ask = "เปิดหน้าสมาชิกที่เกิด 29 ก.พ. 2543 แล้วขึ้น ValueError: day is out of range for month"
+hidden = "python -m unittest hidden_test"

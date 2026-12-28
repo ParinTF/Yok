@@ -14,7 +14,7 @@ from typing import Any
 from rich.console import Console
 from rich.text import Text
 
-from . import bugs, demo, demo_upgrade, github, models, session, upgrade, web
+from . import bugs, demo, demo_upgrade, exam, github, models, session, upgrade, web
 from .agents import ModelFor, Proof
 from .sandbox import SandboxError
 from .sqlserver import TERMS
@@ -136,6 +136,21 @@ def _web(args: argparse.Namespace, console: Console) -> int:
     console.print(f"เปิดอยู่ที่ {server.url} กด Ctrl+C เพื่อปิด")
     webbrowser.open(server.url)
     _wait()
+    return 0
+
+
+def _exam(args: argparse.Namespace, console: Console) -> int:
+    if args.read:
+        print(exam.summary(exam.load(args.read)))
+        return 0
+    chosen = exam.tasks(args.task)
+    model_for, effort = _model_for(args), _effort(args)
+    marks = []
+    for task in chosen:
+        console.rule(task.name, align="left")
+        marks.append(exam.sit(task, model_for, listen=View(console, args.verbose), **effort))
+        exam.save(marks, args.out / "exam.json")  # เก็บทุกข้อ หยุดกลางทางจะได้ไม่เสียของที่ทำไปแล้ว
+    print(f"\n{exam.summary(marks)}")
     return 0
 
 
@@ -369,6 +384,15 @@ def _parser() -> argparse.ArgumentParser:
     share.add_argument("run", type=Path, nargs="?", help="โฟลเดอร์ผลงาน ไม่ใส่คืออันล่าสุด")
     share.add_argument("--to", type=Path, help="ชื่อไฟล์ที่จะบันทึก")
     share.set_defaults(action=_share)
+
+    test = commands.add_parser(
+        "exam", parents=[out, look, team], help="ให้ AI ทำโจทย์ที่มีเฉลย วัดว่าโมเดลไหนเก่งแค่ไหน"
+    )
+    test.add_argument("task", nargs="*", help="ชื่อข้อ ไม่ใส่คือทำทุกข้อ")
+    test.add_argument(
+        "--read", type=Path, nargs="+", metavar="FILE", help="รวมผลจากไฟล์ exam.json ที่เคยทำไว้"
+    )
+    test.set_defaults(action=_exam)
 
     issue = commands.add_parser(
         "issue", parents=[out, look, work], help="แก้ตาม GitHub issue แล้วเปิด PR"

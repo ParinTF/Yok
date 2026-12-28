@@ -1,0 +1,5 @@
+# บั๊กเดียวกันแต่เป็น C# ต้อง build และรัน xUnit ให้เป็น
+kind = "bug"
+repo = "../../examples/buggy-shop-dotnet"
+ask = "ซื้อครบ 10 ชิ้นแล้วไม่ได้ส่วนลด"
+hidden = "dotnet test"

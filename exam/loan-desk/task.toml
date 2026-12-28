@@ -1,0 +1,9 @@
+# API ที่ไม่มีหน้าไหนลิงก์ไป และวันที่ที่กรอกเป็น พ.ศ.
+kind = "upgrade"
+repo = "../../examples/loan-desk"
+hidden = [
+    "GET /api/loans/1",
+    "FORM /Borrow/2 Borrower=สมชาย&DueDate=2570-02-28&Note=",
+    "FORM /Borrow/3 Borrower=&DueDate=",
+    "GET /Loans",
+]

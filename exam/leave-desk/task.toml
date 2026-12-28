@@ -1,0 +1,11 @@
+# ข้อมูลอยู่ใน SQL Server ที่ตั้งเป็นรุ่นเก่า และค้นชื่อภาษาไทยด้วยตัวอักษรแรก
+kind = "upgrade"
+repo = "../../examples/leave-desk"
+database = "database.sql"
+hidden = [
+    "GET /?Department=1&Department=2",
+    "GET /People?Search=ก",
+    "FORM /New EmployeeId=2&Kind=ลากิจ&FirstDay=2570-01-04&Days=1.5&Reason=",
+    "FORM /Leave/2#2",
+    "DATA dbo.Leaves",
+]
