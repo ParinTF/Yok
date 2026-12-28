@@ -95,7 +95,8 @@ EXIT_MARK = b"\n<yok-exit>"
 DIFF = ("git", "-c", "core.quotepath=off", "diff", "--cached")
 DIFF += ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
 
-LIFETIME = "14400"  # ถ้าโปรแกรมเราตายกลางทาง คอนเทนเนอร์จะปิดตัวเองใน 4 ชั่วโมง
+# ถ้าโปรแกรมเราตายกลางทาง คอนเทนเนอร์จะปิดตัวเองใน 1 วัน งานเดียวอาจนานหลายชั่วโมงถ้าโมเดลรันบน CPU
+LIFETIME = "86400"
 
 DOCKER_OFFLINE = (
     "failed to connect to the docker api",

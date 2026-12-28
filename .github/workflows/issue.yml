@@ -27,7 +27,7 @@ jobs:
       startsWith(github.event.issue.title, 'yok:') &&
       !contains(github.event.issue.labels.*.name, 'yok'))
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 340
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GH_TOKEN: ${{ github.token }}
@@ -41,8 +41,11 @@ jobs:
       - if: env.ANTHROPIC_API_KEY == ''
         id: open
         uses: ./.github/actions/open-model
+      # A small model on a CPU may need hours for a hard bug. Stop while there is time to say so
       - id: yok
-        run: uv run yok issue "$ISSUE" --yes --comment --critic ${{ steps.open.outputs.options }}
+        run: >-
+          timeout --signal=INT --kill-after=20m 5h
+          uv run yok issue "$ISSUE" --yes --comment --critic ${{ steps.open.outputs.options }}
       - if: always()
         run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - if: always()
@@ -51,6 +54,20 @@ jobs:
           name: runs
           path: runs
           if-no-files-found: ignore
+      # One HTML file that plays the whole job back. It opens in the browser, on a phone too
+      - if: always() && steps.yok.conclusion != 'skipped'
+        run: uv run yok share --to replay.html || true
+      - if: always()
+        id: replay
+        uses: actions/upload-artifact@v7
+        with:
+          path: replay.html
+          archive: false
+          if-no-files-found: ignore
+      - if: always() && steps.replay.outputs.artifact-url
+        run: >-
+          gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"
+          --body "[เล่นซ้ำทุกขั้นที่ AI ทำ](${{ steps.replay.outputs.artifact-url }})"
       - if: failure() && steps.yok.conclusion == 'skipped'
         run: >-
           gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"

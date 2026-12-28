@@ -149,6 +149,17 @@ def test_failure_is_told_in_the_issue_too(image, hub, tmp_path, monkeypatch):
     assert "บทของโมเดลปลอมหมดแล้ว" in calls(hub, "issue", "comment")[-1][-1]
 
 
+def test_a_stop_is_told_in_the_issue_too(hub, tmp_path, monkeypatch):
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    play(monkeypatch, [])
+    monkeypatch.setattr(cli.bugs, "run", stop)
+    out = ["--out", str(tmp_path / "runs")]
+    assert cli.main(["issue", "me/shop#12", "--yes", "--comment", *out]) == 130
+    assert calls(hub, "issue", "comment")[-1][-1].startswith("หยุดก่อนจะทำเสร็จ")
+
+
 def test_never_pushes_changes_to_workflows(image, hub, tmp_path, monkeypatch, capsys):
     sneaky = "```bash\nmkdir -p .github/workflows; echo 'on: push' > .github/workflows/x.yml\n```"
     play(monkeypatch, [sneaky, FIXED, "TASK_DONE"])

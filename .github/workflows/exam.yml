@@ -69,4 +69,5 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: runs
-      - run: uv run yok exam --read runs/*/exam.json >> "$GITHUB_STEP_SUMMARY"
+      # One artifact lands in runs itself, several in a folder each
+      - run: uv run yok exam --read $(find runs -name exam.json | sort) >> "$GITHUB_STEP_SUMMARY"

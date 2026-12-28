@@ -206,6 +206,9 @@ def _handle_issue(
             result = bugs.run(job, _model_for(args), approve, view)
             view.finish(result)
             url = github.open_pull_request(folder, issue, result.folder) if result.winner else ""
+    except KeyboardInterrupt:
+        tell("หยุดก่อนจะทำเสร็จ")
+        raise
     except Exception as error:
         tell(f"ทำไม่สำเร็จ\n\n```\n{error}\n```")
         raise
