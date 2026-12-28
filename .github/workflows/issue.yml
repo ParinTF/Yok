@@ -66,10 +66,15 @@ jobs:
           repository: ParinTF/Yok
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      # Something new needs names that all teams agree on, and it takes a model to choose them
-      - if: >-
-          env.ANTHROPIC_API_KEY == '' && (contains(github.event.issue.body, 'ของใหม่') ||
-          contains(github.event.issue.labels.*.name, 'enhancement'))
+      # Something new needs names that all teams agree on, and it takes a model to choose them.
+      # Labels can be put on one after the other, so look at the ones that are there now
+      - if: env.ANTHROPIC_API_KEY == ''
+        id: wish
+        run: >-
+          gh issue view ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY" --json body,labels
+          --jq '"new=\((.body | contains("ของใหม่")) or any(.labels[]; .name == "enhancement"))"'
+          >> "$GITHUB_OUTPUT"
+      - if: steps.wish.outputs.new == 'true'
         id: open
         uses: ./.github/actions/open-model
         with:
