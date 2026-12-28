@@ -12,7 +12,7 @@ from rich.text import Text
 
 from .agents import Proof, prose
 from .loop import BLOCK
-from .report import REASONS, name
+from .report import CAREFUL, REASONS, name, objections
 from .session import Result
 
 COLORS = ("magenta", "yellow", "cyan", "green", "blue")
@@ -84,6 +84,9 @@ class View:
     def _on_bad_format(self, event: dict[str, Any]) -> None:
         self._say(event["actor"], "ตอบผิดรูปแบบ ขอให้ตอบใหม่", ("", ""))
 
+    def _on_shortened(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], "คุยกันยาวเกินที่โมเดลรับได้ เลยตัดผลของคำสั่งเก่าๆ ออก", ("", ""))
+
     def _on_passed(self, event: dict[str, Any]) -> None:
         self._say(event["actor"], "ผ่านการตรวจในสำเนาสะอาด ส่งต่อให้ตัวจับผิด", ("ผ่าน", "green"))
 
@@ -91,8 +94,18 @@ class View:
         self._say(event["actor"], event["note"], ("โดนจับผิด", "bold red"))
         self._thoughts[event["actor"]] = ""
 
+    def _on_appeal(self, event: dict[str, Any]) -> None:
+        self._say(event["actor"], f"บอกว่าเทสต์ผิด: {event['answer']}", ("ดูใหม่", "yellow"))
+
+    def _on_appealed(self, event: dict[str, Any]) -> None:
+        told = "คนเขียนเทสต์เห็นด้วย แก้เทสต์แล้ว" if event["changed"] else "คนเขียนเทสต์ยืนยันว่าเทสต์ถูก"
+        self._say(event["actor"], told, ("", ""))
+
     def _on_cleared(self, event: dict[str, Any]) -> None:
-        self._say(event["actor"], "ตัวจับผิดหาที่ผิดไม่เจอ", ("รอด", "bold green"))
+        if event["finished"]:
+            self._say(event["actor"], "ตัวจับผิดหาที่ผิดไม่เจอ", ("รอด", "bold green"))
+        else:
+            self._say(event["actor"], "ตัวจับผิดหยุดก่อนจะสรุปได้", ("ไม่แน่ใจ", "yellow"))
 
     def _on_dispute(self, event: dict[str, Any]) -> None:
         many = f" {len(event['notes'])} เรื่อง" if len(event["notes"]) > 1 else ""
@@ -150,9 +163,14 @@ class View:
             self.console.print(Text(result.winner.summary))
             for dispute in result.winner.disputes:
                 self.console.print(Text(f"รอตัดสิน: {dispute.proof.note}", "yellow"))
+            for line in result.evidence:
+                if line.startswith(CAREFUL):
+                    self.console.print(Text(line.replace("**", ""), "yellow"))
         else:
             reasons = sorted({REASONS[repair.reason] for repair in result.repairs})
             self.console.print(Text(f"ยังแก้ไม่ได้ ({', '.join(reasons)})", "bold red"))
+            for line in objections(result):
+                self.console.print(Text(line, "yellow"))
         used = (
             f"{result.seconds:.0f} วินาที  {result.usage.total:,} token  หลักฐานอยู่ใน {result.folder}"
         )

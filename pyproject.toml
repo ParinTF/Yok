@@ -30,7 +30,7 @@ testpaths = ["tests"]
 line-length = 100
 src = ["src", "tests"]
 # runs inside the .NET images, where Python may be as old as 3.8
-per-file-target-version = { "src/yok/pages/*.py" = "py38", "src/yok/gate.py" = "py38" }
+per-file-target-version = { "src/yok/{pages/*,gate,apply_patch}.py" = "py38" }
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

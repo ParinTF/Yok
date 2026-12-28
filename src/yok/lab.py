@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
 
 from .sandbox import Pipe, Sandbox, SandboxError, Snapshot, open_gate, remove_all
 
 STEP_TIMEOUT = 120
 TEST_TIMEOUT = 600
+
+APPLY_PATCH = "/opt/yok/apply_patch.py"
 
 # bash ใช้สองรหัสนี้บอกว่ารันคำสั่งไม่ได้เลย ซึ่งไม่ใช่เทสต์ล้ม
 NOT_RUN = (126, 127)
@@ -45,7 +48,11 @@ class Lab:
         self.step_timeout = step_timeout
         self._files = files
         self._image = image
-        self._extras = extras or {}  # ไฟล์นอก repo ที่ทุกคอนเทนเนอร์ต้องมี
+        self._extras = {  # ไฟล์นอก repo ที่ทุกคอนเทนเนอร์ต้องมี
+            APPLY_PATCH: (Path(__file__).parent / "apply_patch.py").read_bytes(),
+            "/usr/local/bin/apply_patch": f'#!/bin/sh\nexec python3 {APPLY_PATCH} "$@"\n'.encode(),
+            **(extras or {}),
+        }
         self._label = f"yok={uuid4().hex}"
         self._pipes = list(pipes)
         if allowed:

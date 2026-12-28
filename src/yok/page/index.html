@@ -123,6 +123,12 @@
       .form dt {
         color: var(--soft);
       }
+      /* โมเดลชอบเขียนเป็นข้อๆ ขึ้นบรรทัดใหม่ให้ตามนั้น */
+      .form dd,
+      .steps p,
+      .evidence p {
+        white-space: pre-line;
+      }
       .form .bug {
         padding-right: 10rem;
         color: var(--pen);
@@ -449,7 +455,9 @@
         border-bottom: 1px solid var(--rule);
         line-height: 1.45;
       }
-      .checks code {
+      .checks code,
+      dd code,
+      p code {
         font: 0.875rem/1.5 var(--code);
         overflow-wrap: anywhere;
       }
@@ -665,6 +673,13 @@
         return node;
       }
 
+      /* โมเดลเขียน `โค้ด` กับ **ตัวหนา** ปนมาในข้อความ */
+      const rich = (text) =>
+        text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part) => {
+          if (/^`.+`$/.test(part)) return el("code", {}, part.slice(1, -1));
+          return /^\*\*.+\*\*$/.test(part) ? el("strong", {}, part.slice(2, -2)) : part;
+        });
+
       const KINDS = {
         bug: {
           title: "ใบสั่งซ่อม",
@@ -694,7 +709,12 @@
         last().event !== "proof" &&
         Date.now() - Date.parse(events[0].started) - last().t * 1000 > QUIET_LIMIT;
       const total = () => (over() ? last().t : last().t + (performance.now() - arrived) / 1000);
-      const seconds = (value) => value.toFixed(value < 100 ? 1 : 0);
+      /* งานสั้นบอกเป็นวินาที งานที่โมเดลคิดช้าใช้เวลาเป็นชั่วโมง บอกแบบนาฬิกาอ่านง่ายกว่า */
+      const LONG = 600;
+      const moment = (value) =>
+        total() < LONG
+          ? value.toFixed(value < 100 ? 1 : 0)
+          : `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}`;
 
       /* สรุปสถานะ ณ เวลาหนึ่ง จากเหตุการณ์ทั้งหมดที่เกิดก่อนเวลานั้น */
       function summarize(until) {
@@ -715,6 +735,7 @@
             state[event.event] = event;
             continue;
           }
+          if (event.event === "claim") continue; // เก็บไว้ให้คะแนนตอนสอบ ไม่ใช่สิ่งที่ต้องเห็น
           const mine = lane(numberOf(event.actor));
           if (!mine.events.length) mine.clock = event.t;
           const critic = event.actor.startsWith("critic");
@@ -852,7 +873,8 @@
         const state = summarize(until);
         const shown = picked ?? favourite(state);
         drawLanes(state, until, shown);
-        $("clock").textContent = `${seconds(Math.min(until, total()))} / ${seconds(total())} วิ`;
+        const unit = total() < LONG ? "วิ" : "นาที";
+        $("clock").textContent = `${moment(Math.min(until, total()))} / ${moment(total())} ${unit}`;
         $("play").textContent = !over() ? "กำลังทำ" : playing ? "หยุด" : "เล่นซ้ำ";
         $("play").disabled = !over();
         if (document.activeElement !== $("seek") || playing) $("seek").value = (until / total()) * 1000;
@@ -882,6 +904,8 @@
         const when = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short" });
         $("date").textContent = when.format(new Date(start.started));
         const { title, task, summary, done } = words();
+        const begun = [...state.lanes.values()].flatMap((lane) => lane.events).filter((event) => event.model);
+        const models = [...new Set(begun.map((event) => event.model))];
         $("title").textContent = title;
         document.title = `${start.bug.split("\n")[0]} | ${title}`;
         const past = state.lanes.get(0)?.events.find((event) => event.event === "pages");
@@ -899,24 +923,25 @@
             row(task, start.bug.replace(/(\.NET|Core) /g, "$1\u00a0"), "bug"),
             start.note && row("หมายเหตุ", start.note),
             row("repo", start.repo),
+            !start.note && models.length > 0 && row("โมเดล", models.join(", ")),
             past &&
               row(
                 "เทียบกับ",
                 `คำตอบของเว็บเดิมที่รันบน ${past.version} จำนวน ${past.pages.length} คำขอ` +
                   (past.tests.length ? ` และเทสต์เดิม ${past.tests.join(", ")}` : ""),
               ),
-            proof && row("พิสูจน์ด้วย", proof.note),
+            proof && row("พิสูจน์ด้วย", rich(proof.note)),
             suite &&
               row(
                 "เทสต์เดิม",
                 suite.ok ? "ผ่านอยู่ก่อนแล้ว และต้องผ่านหลังแก้ด้วย" : "ล้มอยู่ก่อนแล้ว เลยใช้เช็กไม่ได้ว่าส่วนอื่นพังไหม",
                 suite.ok ? "" : "warn",
               ),
-            finish?.summary && row(summary, finish.summary),
+            finish?.summary && row(summary, rich(finish.summary)),
             disputes.length > 0 &&
               row(
                 "รอคนตัดสิน",
-                disputes.map((event) => el("p", {}, `${event.commands.length} เรื่อง: ${event.answer}`)),
+                disputes.map((event) => el("p", {}, rich(`${event.commands.length} เรื่อง: ${event.answer}`))),
                 "warn",
               ),
             error && row("หยุดเพราะ", error.message),
@@ -1085,7 +1110,7 @@
               {},
               el("h2", {}, "ที่ตัวจับผิดเจอ"),
               caught.map((event) => [
-                el("p", {}, `${nameOf(event.actor)}: ${event.note}`),
+                el("p", {}, rich(`${nameOf(event.actor)}: ${event.note}`)),
                 event.patch
                   ? fold(`caught/${event.actor}/${event.t}`, "เทสต์ที่ใช้จับ", diff(event.patch, true))
                   : fold(`caught/${event.actor}/${event.t}`, "ที่ต่างจากเดิม", outcome(event.output)),
@@ -1117,11 +1142,13 @@
         );
       }
 
+      const timeOf = ({ t }) => el("time", {}, total() < LONG ? `${moment(t)} วิ` : moment(t));
+
       function step(event, before, after, state) {
         const critic = event.actor.startsWith("critic");
         const key = `${event.actor}/${event.t}`;
         const line = (tone, text, ...more) =>
-          el("li", { className: tone }, el("time", {}, `${seconds(event.t)} วิ`), el("p", {}, text), ...more);
+          el("li", { className: tone }, timeOf(event), el("p", {}, rich(text)), ...more);
 
         switch (event.event) {
           case "reply": {
@@ -1136,8 +1163,8 @@
             return el(
               "li",
               { className: critic ? "critic" : "" },
-              el("time", {}, `${seconds(event.t)} วิ`),
-              el("p", {}, speaker, said),
+              timeOf(event),
+              el("p", {}, speaker, rich(said)),
               code && el("pre", {}, code[2].trimEnd()),
               tries.length > 0 &&
                 el(
@@ -1157,10 +1184,18 @@
             return line("good", `${words().passed} ส่งต่อให้ตัวจับผิด`);
           case "caught":
             return line("bad", `โดนจับผิด: ${event.note}`);
+          case "appeal":
+            return line("", `บอกว่าเทสต์ผิด: ${event.answer}`);
+          case "appealed":
+            return line("", event.changed ? "คนเขียนเทสต์เห็นด้วย แก้เทสต์แล้ว" : "คนเขียนเทสต์ยืนยันว่าเทสต์ถูก");
           case "cleared":
-            return line("good", "ตัวจับผิดหาที่ผิดไม่เจอ");
+            return event.finished === false
+              ? line("", "ตัวจับผิดหยุดก่อนจะสรุปได้")
+              : line("good", "ตัวจับผิดหาที่ผิดไม่เจอ");
           case "dispute":
             return line("bad", `ไม่แก้ ${event.notes.length} เรื่อง รอคนตัดสิน: ${event.answer}`);
+          case "shortened":
+            return line("", "คุยกันยาวเกินที่โมเดลรับได้ เลยตัดผลของคำสั่งเก่าๆ ออก");
           case "bad_format":
             return line("", "ตอบผิดรูปแบบ เลยขอให้ตอบใหม่");
           case "proof":

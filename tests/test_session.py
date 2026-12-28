@@ -90,6 +90,66 @@ def test_says_when_the_old_tests_cannot_be_trusted(image, shop, tmp_path):
     assert "`false` ล้มอยู่ก่อนแล้ว" in (result.folder / "report.md").read_text(encoding="utf-8")
 
 
+TEST = """```bash
+cat > tests/test_ten.py <<'EOF'
+import unittest
+from shop.pricing import subtotal
+class TenTest(unittest.TestCase):
+    def test_discount(self):
+        self.assertEqual(subtotal(100, 10), 900)
+{more}
+EOF
+```"""
+READY = "ลด 10% เมื่อครบ 10 ชิ้น\nTEST: python -m unittest tests.test_ten -q\nSUITE: none\nTASK_DONE"
+WRONG = "        self.assertEqual(subtotal(100, 5), 450)"
+OBJECT = "แก้แล้ว\nDISPUTE: 5 ชิ้นยังไม่ถึงเกณฑ์ ต้องไม่ลด\nTASK_DONE"
+
+
+def play(shop, out, *testers, fixer):
+    """เล่นทั้งงาน testers คือคำตอบของคนเขียนเทสต์แต่ละครั้งที่ถูกเรียก"""
+    turns, asked, events = iter(testers), [], []
+
+    def model_for(actor):
+        return Scripted(next(turns) if actor == "tester" else fixer)
+
+    def approve(proof):
+        asked.append(proof)
+        return ""
+
+    job = BugJob(repo=shop, bug=demo.BUG, protect=("tests",), out=out)
+    return run(job, model_for, approve, events.append), asked, events
+
+
+def test_a_wrong_test_goes_back_to_its_writer(image, shop, tmp_path):
+    # คนแก้เห็นว่าเทสต์ผิด แต่ห้ามแตะเทสต์เอง ถ้าไม่มีใครฟังก็ต้องแก้โค้ดให้ผิดตาม
+    first = [TEST.format(more=WRONG), READY]
+    second = [TEST.format(more=""), READY]
+    fixer = [FIXED, OBJECT, "```bash\ncat tests/test_ten.py\n```", "แก้แล้ว\nTASK_DONE"]
+    result, asked, events = play(shop, tmp_path / "runs", first, second, fixer=fixer)
+    assert result.winner.steps == 2  # พอเทสต์ถูกแก้ งานที่ส่งไว้ก็ผ่านเลย
+    assert result.winner.ignored == () and result.winner.objection == ""
+    assert len(asked) == 2  # คนต้องได้ดูเทสต์ใหม่ด้วย
+    heard = [event for event in events if event["event"] in ("appeal", "appealed")]
+    assert [event["event"] for event in heard] == ["appeal", "appealed"] and heard[1]["changed"]
+    patch = result.patch.decode()
+    assert "subtotal(100, 10), 900" in patch and "450" not in patch
+    assert "เทสต์ถูกแก้ระหว่างทาง" in (result.folder / "report.md").read_text(encoding="utf-8")
+
+
+def test_a_right_test_stays_and_the_argument_is_shown(image, shop, tmp_path):
+    first = [TEST.format(more=""), READY]
+    insist = "ทำครบแล้ว\nDISPUTE: ลดเมื่อเกิน 10 ชิ้นถูกแล้ว\nTASK_DONE"
+    result, asked, events = play(
+        shop, tmp_path / "runs", first, [READY], [READY], fixer=[insist] * 5
+    )
+    told = [event["output"] for event in events if event["event"] == "verify" and event["claimed"]]
+    assert "says that the test is right. ลด 10% เมื่อครบ 10 ชิ้น" in told[2]
+    assert not result.winner and len(asked) == 1
+    assert sum(event["event"] == "appeal" for event in events) == 2  # ไม่ถามซ้ำไปเรื่อยๆ
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "คนแก้บอกว่าเทสต์ผิด: ลดเมื่อเกิน 10 ชิ้นถูกแล้ว" in report
+
+
 def test_one_racer_breaking_down_does_not_stop_the_race(image, shop, tmp_path):
     def model_for(actor):
         if actor == "fixer-1":

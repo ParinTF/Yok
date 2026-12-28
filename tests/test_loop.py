@@ -1,6 +1,8 @@
 """เทสต์ของ loop ล้วนๆ ใช้ของปลอมทั้งหมด ไม่ต้องมี Docker หรือ API key"""
 
-from yok.loop import Check, CommandResult, Meter, Reply, Usage, solve
+import pytest
+
+from yok.loop import Check, CommandResult, Meter, Reply, TooLong, Usage, solve
 
 FREE = Usage()
 
@@ -85,6 +87,22 @@ def test_checks_once_more_when_steps_run_out():
     assert not outcome.solved
 
 
+def test_says_when_the_steps_are_almost_gone():
+    model = Recorded(*[bash("a")] * 5)
+    play(model, checks=[False], max_steps=5)
+    told = [message["content"] for message in model.seen[-1] if message["role"] == "user"]
+    assert ["Replies left" in text for text in told] == [False, False, True, True, True]
+    assert "Replies left: 1." in told[-1]
+
+
+def test_stops_a_model_that_only_talks():
+    # ตอบเหมือนเดิมซ้ำๆ โดยไม่รันอะไร ปล่อยไว้ก็ไม่จบ
+    replies = [bash("a"), *["TASK_DONE"] * 3, bash("b"), *["TASK_DONE"] * 9]
+    outcome, ran, claims, _ = play(Recorded(*replies), checks=[False] * 9)
+    assert (outcome.solved, outcome.reason, outcome.steps) == (False, "stuck", 10)
+    assert len(ran) == 2 and len(claims) == 9
+
+
 def test_stops_at_the_token_budget():
     model = Recorded(*[bash("a")] * 9, usage=Usage(input=40, cache_read=50, output=10))
     outcome, ran, _, meter = play(model, checks=[False], budget=250)
@@ -96,6 +114,26 @@ def test_stops_at_the_token_budget():
 def test_verify_can_read_what_the_model_said():
     _, _, claims, _ = play(Recorded("TEST: pytest\nTASK_DONE"))
     assert claims == ["TEST: pytest\nTASK_DONE"]
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "แก้แล้ว TASK_DONE",
+        "**TASK_DONE**",
+        "  `TASK_DONE`.",
+        "TASK_DONE  ",
+        "WHY: x\n- TEST: `pytest`",
+    ],
+)
+def test_sloppy_endings_still_count(ending):
+    outcome, *_ = play(Recorded(ending))
+    assert outcome.solved and outcome.steps == 1
+
+
+def test_talking_about_the_ending_does_not_count():
+    outcome, *_ = play(Recorded("TASK_DONE จะเขียนตอนเสร็จ", "TASK_DONE"))
+    assert outcome.steps == 2
 
 
 def test_empty_reply_is_not_sent_back_empty():
@@ -110,3 +148,32 @@ def test_roles_alternate():
     play(model, checks=[False, True])
     roles = [message["role"] for message in model.seen[-1]]
     assert roles == ["user", "assistant"] * 3 + ["user"]
+
+
+class Small(Recorded):
+    """โมเดลที่รับข้อความรวมกันได้จำกัด"""
+
+    room = 5000
+
+    def ask(self, system, messages):
+        if sum(len(message["content"]) for message in messages) > self.room:
+            raise TooLong("ยาวไป")
+        return super().ask(system, messages)
+
+
+def test_old_results_make_room_for_new_ones():
+    events = []
+    model = Small(*[bash(f"cat {number} # {'x' * 900}") for number in range(9)], "TASK_DONE")
+    outcome, ran, *_ = play(model, on_event=lambda kind, data: events.append(kind))
+    assert outcome.solved and len(ran) == 9 and "shortened" in events
+    last = model.seen[-1]
+    assert last[0]["content"] == "งาน"  # โจทย์ต้องอยู่ครบเสมอ
+    assert "cut to save space" in last[1]["content"] and "cat 0" in last[1]["content"]
+    assert last[-1]["content"] == "exit code: 3\nboom"
+
+
+def test_a_task_that_never_fits_is_not_retried_forever():
+    model = Small("TASK_DONE")
+    model.room = 1
+    with pytest.raises(TooLong):
+        play(model)

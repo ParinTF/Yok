@@ -194,7 +194,7 @@ def _judge(
         if not repair.solved:
             continue
         failed: tuple[Proof, ...] = ()
-        if cases:
+        if cases or goal.handed:  # มีเรื่องที่บางตัวยังไม่เคยเจอ หรือเทสต์เปลี่ยนไปหลังจากบางตัวผ่านแล้ว
             settled = [dispute.proof for dispute in repair.disputes]
             finding = goal.check(repair.patch, cases, settled)
             failed = finding.failed

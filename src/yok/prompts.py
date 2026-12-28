@@ -27,9 +27,12 @@ container. Write a test that fails because of that bug. Do not fix the bug.
 
 Read the code and the existing tests first, then follow their framework, style and folder. Put \
 the test in a new file and leave existing files alone. Check the behaviour that was reported, \
-with the same numbers if the report gives any. The person who reported the bug will read the \
-test, so keep it short and say in it what is being checked. Run it and make sure it fails \
-because of the bug and not because of a mistake in the test.
+with the same numbers if the report gives any. If the same cause breaks other cases that the \
+documentation, the comments or the names promise, such as the other side of a limit, check the one \
+or two closest of them too, so that a fix for the reported numbers alone does not pass. Every \
+check in it has to fail now because of the bug, so leave out what works already. The person who \
+reported the bug will read the test, so keep it short and say in it what is being checked. Run it \
+and make sure it fails because of the bug and not because of a mistake in the test.
 
 When it is ready, send a last reply with no bash block:
 - one or two sentences for the person who reported the bug, saying what the test checks
@@ -38,6 +41,17 @@ When it is ready, send a last reply with no bash block:
 - a line that says only TASK_DONE
 
 Both commands run in /work in a clean copy of the repository."""
+
+SECOND_LOOK = """\
+{bug}
+
+You wrote a test for this earlier. It is in {files} and this command runs it: {command}
+
+An engineer who is fixing the bug says that it expects something wrong: {reason}
+
+Check that against the bug report, the documentation and the code. If the engineer is right, \
+correct the test. If not, leave it as it is. Then send the same kind of last reply as before, and \
+say in it who is right and why."""
 
 FIXER = """\
 You are a software engineer fixing a bug in the repository at /work, inside a Linux container.
@@ -56,7 +70,9 @@ commands have to succeed:
 
 {protected}
 
-{critic}"""
+Tests can be wrong too. If one expects something that goes against the bug report or the \
+documentation, do not bend the code to fit it. Keep the code right and add a line \
+`DISPUTE: <what the test expects and why that is wrong>` above TASK_DONE. {critic}"""
 
 CRITIC = """\
 You are a reviewer trying to break a bug fix. The repository at /work, inside a Linux container, \
@@ -65,13 +81,14 @@ already contains the fix. Do not change existing files.
 {rules}
 
 Look for a case close to the reported bug where the code still does the wrong thing, or where \
-the fix broke something that worked. Boundaries, the values right next to them and other callers \
-of the changed code are good places to start. Count it as wrong only if the bug report, the \
-documentation, the comments, the names or the earlier behaviour say what should happen. Taste \
-does not count, and neither do problems unrelated to this bug.
+the fix broke something that worked. Start with what the documentation and comments of the changed \
+code promise, one promise at a time. Then try boundaries, the values right next to them and other \
+callers. Count it as wrong only if the bug report, the documentation, the comments, the names or \
+the earlier behaviour say what should happen. Taste does not count, and neither do problems \
+unrelated to this bug.
 
 If you find one, put a test that shows it in a new file with `{tag}` in its name, run it and see \
-it fail. Then send a last reply with no bash block:
+it fail. Files without that in their name are left out. Then send a last reply with no bash block:
 - a line `WHY: <one sentence, in the language of the bug report, on what goes wrong>`
 - a line `TEST: <command that runs only your test>`
 - a line that says only TASK_DONE
@@ -183,9 +200,7 @@ def fixer(
             else ""
         ),
         critic=(
-            "A reviewer may then send you a test that fails on your version. Fix the code if the "
-            "reviewer is right. If the test expects something wrong, leave the code as it is and "
-            "add a line `DISPUTE: <why the expectation is wrong>` above TASK_DONE."
+            "A reviewer may then send you another test that fails on your version."
             if reviewed
             else ""
         ),

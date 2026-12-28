@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from yok import demo
-from yok.agents import field, fields, fix, prose
+from yok.agents import WHOLE_STORY, field, fields, fix, prose
 from yok.bugs import BugGoal, write_test
 from yok.models import Scripted
 
@@ -56,7 +56,13 @@ def told(bench, actor):
 
 @pytest.mark.parametrize(
     "line",
-    ["TEST: pytest a*", "- TEST: `pytest a*`", "**TEST:** pytest a*", "  > TEST:   pytest a*  "],
+    [
+        "TEST: pytest a*",
+        "- TEST: `pytest a*`",
+        "**TEST:** pytest a*",
+        "  > TEST:   pytest a*  ",
+        "TEST: pytest a* && TASK_DONE",
+    ],
 )
 def test_field_reads_the_ways_models_write_it(line):
     assert field("TEST", f"คำอธิบาย\n{line}\nTASK_DONE") == "pytest a*"
@@ -79,12 +85,15 @@ def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
         done(TEST=TEN),
         bash("git checkout yok-base -- shop"),
         done(TEST="no-such-runner"),
+        done(TEST=f'{TEN} -k "ten'),
+        done(TEST=TEN, SUITE=f"{SUITE} |"),
         "ใช้ 10 ชิ้น\n" + done(TEST=TEN, SUITE=SUITE),
     ]
     proof, suite = ask(bench, replies)
     reasons = told(bench, "tester")
-    expected = ["Add a line `TEST", "no new test file", "test passes", "Undo your", "cannot run"]
-    assert [part in reason for part, reason in zip(expected, reasons, strict=True)] == [True] * 5
+    expected = ["Add a line `TEST", "no new test file", "exit code 0", "Undo your", "cannot run"]
+    expected += ["TEST command is not valid", "SUITE command is not valid"]
+    assert [part in reason for part, reason in zip(expected, reasons, strict=True)] == [True] * 7
     assert proof.files == ("tests/test_ten_pieces.py",) and suite == SUITE
     assert "1000 != 900" in proof.output and proof.note == "ใช้ 10 ชิ้น"
 
@@ -94,6 +103,19 @@ def test_person_can_ask_for_a_different_test(bench):
     replies = [new_test("test_ten_pieces", 900, 10), done(TEST=TEN), bash("true"), done(TEST=TEN)]
     assert ask(bench, replies, SUITE, lambda proof: next(wishes))
     assert "ขอเป็น 11 ชิ้นด้วย" in told(bench, "tester")[0]
+
+
+def test_a_test_that_breaks_before_it_checks_anything_is_no_proof(bench):
+    wrong = "python -m unittest tests.test_wrong -q"
+    replies = [
+        bash("echo 'from shop.pricing import discount' > tests/test_wrong.py"),
+        done(TEST=wrong, SUITE=SUITE),
+        done(TEST=wrong, SUITE=SUITE),
+    ]
+    proof, _ = ask(bench, replies)
+    assert "breaks before it checks anything" in told(bench, "tester")[0]
+    # ถ้ายืนยันซ้ำว่า error นี้คือบั๊กจริงก็ยอม แล้วให้คนดูเอง
+    assert "ImportError" in proof.output
 
 
 def test_tester_that_never_succeeds_gives_nothing(bench):
@@ -127,14 +149,21 @@ def test_critic_sends_a_sloppy_fix_back(bench, ten):
         critic_1=[
             new_test("test_nine", 900, 9),
             done(WHY="x", TEST="python -m unittest tests.test_nine -q"),
-            bash("mv tests/test_nine.py tests/test_review_1_1.py"),
+            bash("echo 'import tests.test_nine' > tests/test_review_1_1.py"),
+            *[done(WHY="x", TEST=nine)] * 2,  # ยืนยันซ้ำก็ไม่ผ่าน
+            # ไฟล์ที่มันลองเล่นไว้ก่อนหน้านี้ยังอยู่ แต่ไม่ต้องติดไปด้วย
+            bash("cp tests/test_nine.py tests/test_review_1_1.py"),
             done(WHY="9 ชิ้นก็ได้ลด", TEST=nine),
             done(TEST="none"),
         ],
     )
-    assert "`review_1_1` in its name" in told(bench, "critic-1")[0]
+    unnamed, *broken = told(bench, "critic-1")
+    assert "`review_1_1` in its name" in unnamed
+    assert len(broken) == 2 and all("breaks before it checks" in reason for reason in broken)
     assert "9 ชิ้นก็ได้ลด" in told(bench, "fixer-1")[0]
-    assert work.solved and [case.note for case in work.found] == ["9 ชิ้นก็ได้ลด"]
+    (case,) = work.found
+    assert work.solved and case.note == "9 ชิ้นก็ได้ลด"
+    assert case.files == ("tests/test_review_1_1.py",) and b"test_nine" not in case.patch
     assert work.disputes == ()
 
 
@@ -152,6 +181,44 @@ def test_unfixed_complaint_is_checked_again(bench, ten):
     )
     assert "reviewer's test still fails" in told(bench, "fixer-1")[1]
     assert work.solved and len(work.found) == 1
+
+
+def test_the_reviewers_test_can_be_run_but_is_not_part_of_the_fix(bench, ten):
+    # ตัวจับผิดวางไฟล์ไว้นอกโฟลเดอร์ tests ซึ่งเป็นที่ที่คนแก้แตะได้
+    check = "python -m unittest review_1_1 -q"
+    file = new_test("x", 900, 9).replace("tests/x.py", "review_1_1.py")
+    work = repair(
+        bench,
+        ten,
+        [TEN, SUITE],
+        critic_rounds=1,
+        fixer_1=[
+            SLOPPY,
+            done(),
+            bash(f"{check}; echo '# ขอแก้เทสต์ด้วย' >> review_1_1.py"),
+            bash("sed -i 's/> 8/> 9/' shop/pricing.py"),
+            done(),
+        ],
+        critic_1=[file, done(WHY="9 ชิ้นก็ได้ลด", TEST=check)],
+    )
+    tried = [e for e in bench.events if e.actor == "fixer-1" and e.kind == "command"][1]
+    assert "1 failure" in tried.output or "FAILED (failures=1)" in tried.output
+    assert told(bench, "fixer-1")[0].endswith(WHOLE_STORY)
+    assert work.solved and len(work.found) == 1 and work.ignored == ()
+    assert b"review_1_1" not in work.patch and work.lines == 2
+
+
+def test_a_review_that_never_ended_is_not_called_clean(bench, ten):
+    # โมเดลตัวเล็กเคยเขียนเทสต์ไว้ในข้อความปิดงานซ้ำๆ จนหมดรอบ โดยไม่ได้สร้างไฟล์จริงสักครั้ง
+    talk = done(WHY="อาจจะผิด", TEST="cat > review_1_1.py")
+    work = repair(bench, ten, [TEN], critic_rounds=1, fixer_1=[SLOPPY, done()], critic_1=[talk] * 9)
+    assert work.solved and not work.reviewed
+    [cleared] = [event for event in bench.events if event.kind == "cleared"]
+    assert not cleared.finished
+    asked = [
+        event for event in bench.events if event.actor == "critic-1" and event.kind == "verify"
+    ]
+    assert len(asked) == 6 and "bash block that writes the test" in asked[0].output
 
 
 def test_wrong_complaint_is_left_for_a_person(bench, ten):

@@ -1,11 +1,13 @@
 """เทสต์ของ sandbox ส่วนใหญ่รันกับ Docker จริง"""
 
 import io
+import subprocess
 import tarfile
 import time
 
 import pytest
 
+from yok import sandbox
 from yok.lab import Lab
 from yok.sandbox import Sandbox, SandboxError, snapshot
 
@@ -31,6 +33,21 @@ def box(repo, image):
 def names(files):
     with tarfile.open(fileobj=io.BytesIO(files.tar)) as tar:
         return set(tar.getnames())
+
+
+def test_a_download_that_fails_for_a_moment_is_tried_again(monkeypatch):
+    results = [1, 0]
+    monkeypatch.setattr(sandbox.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda command, **_: subprocess.CompletedProcess(command, results.pop(0)),
+    )
+    sandbox._show(["docker", "pull", "python"])
+    assert results == []
+    results = [1, 1, 1]
+    with pytest.raises(SandboxError, match="docker pull python"):
+        sandbox._show(["docker", "pull", "python"])
 
 
 def test_snapshot_leaves_out_secrets_and_junk(repo):
@@ -146,6 +163,14 @@ def test_diff_can_leave_out_protected_files(box):
     assert box.changed([]) == ()
 
 
+def test_a_published_site_is_not_part_of_the_change(box):
+    box.run(
+        "echo fix >> app.py; mkdir -p 'my out/wwwroot';"
+        " touch 'my out/Shop.deps.json' 'my out/Shop.dll' 'my out/wwwroot/site.css'"
+    )
+    assert box.changed() == ("app.py",)
+
+
 def test_diff_survives_a_commit_by_the_model(box):
     box.run("echo fix >> app.py; git commit -qam mine")
     assert b"+fix" in box.diff()
@@ -186,6 +211,13 @@ def test_lab_checks_in_clean_copies_and_stops_at_the_first_failure(repo, image):
     verdict = lab.check(["true", "test -e dirty", "echo never"])
     assert not verdict.ok and "test -e dirty" in verdict.output and "never" not in verdict.output
     assert lab.check(["no-such-command"]).could_not_run
+
+
+def test_gpt_models_find_their_favourite_command(repo, image):
+    patch = "*** Begin Patch\n*** Update File: app.py\n@@\n one\n-two\n+2\n*** End Patch"
+    with Lab(snapshot(repo), image).box() as box:
+        assert box.run(f"apply_patch <<'PATCH'\n{patch}\nPATCH").output == "wrote app.py"
+        assert box.run("cat app.py").output == "one\n2"
 
 
 def test_lab_combines_patches_and_cleans_up(repo, image):

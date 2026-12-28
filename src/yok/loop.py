@@ -14,7 +14,14 @@ from typing import Any, Protocol
 
 # รั้วปิดต้องยาวเท่ารั้วเปิด โมเดลจึงใช้ ````bash ครอบคำสั่งที่มี ``` ข้างในได้
 BLOCK = re.compile(r"^(`{3,})(?:bash|sh|shell)[ \t]*\n(.*?)^\1[ \t]*$", re.MULTILINE | re.DOTALL)
-DONE = re.compile(r"^[ \t]*TASK_DONE[ \t]*$", re.MULTILINE)
+# บางโมเดลเขียนต่อท้ายประโยคหรือใส่ตัวหนา ถ้าอ่านผิดว่าเสร็จก็แค่เสียเวลาตรวจหนึ่งรอบ
+DONE = re.compile(r"[ \t*`]*\bTASK_DONE[ \t*`.]*$", re.MULTILINE)
+# บรรทัดที่มีเฉพาะในข้อความปิดงาน โมเดลตัวเล็กบางทีเขียนครบแต่ลืมคำว่า TASK_DONE
+CLOSING = re.compile(r"^[ \t>*-]*(?:TEST|TRY):", re.MULTILINE)
+
+OLD_LENGTH = 300  # ตัวอักษรที่เหลือไว้ของข้อความเก่า ตอนที่บทสนทนายาวเกินที่โมเดลรับได้
+STUCK = 5  # ตอบติดกันกี่ครั้งโดยไม่ได้รันอะไรเลย ถึงจะถือว่าวนอยู่กับที่
+HURRY = 3  # เหลืออีกกี่รอบถึงจะเตือนให้สรุป ไม่งั้นบางตัวอ่านโค้ดเพลินจนหมดรอบโดยไม่ได้ตอบอะไร
 
 
 @dataclass(frozen=True)
@@ -55,6 +62,10 @@ class Reply:
     usage: Usage = Usage()
 
 
+class TooLong(RuntimeError):
+    """บทสนทนายาวเกินที่โมเดลรับได้"""
+
+
 class Model(Protocol):
     name: str
 
@@ -81,7 +92,7 @@ class Check:
 @dataclass(frozen=True)
 class Outcome:
     solved: bool
-    reason: str  # done, max_steps หรือ token_budget
+    reason: str  # done, max_steps, token_budget หรือ stuck
     steps: int
     check: Check
     closing: str = ""  # ข้อความปิดงานของโมเดล
@@ -99,11 +110,19 @@ def solve(
     on_event: Callable[[str, dict[str, Any]], None] = lambda kind, data: None,
 ) -> Outcome:
     messages = [{"role": "user", "content": task}]
-    step = 0
+    step = idle = 0
 
-    while step < max_steps and not meter.empty:
+    while step < max_steps and idle < STUCK and not meter.empty:
         step += 1
-        reply = model.ask(system, messages)
+        idle += 1
+        while True:
+            try:
+                reply = model.ask(system, messages)
+                break
+            except TooLong:
+                if not _shorten(messages):
+                    raise
+                on_event("shortened", {"step": step})
         meter.add(reply.usage)
         text = reply.text.replace("\r\n", "\n").strip()
         messages.append({"role": "assistant", "content": text or "(empty reply)"})
@@ -111,10 +130,11 @@ def solve(
 
         commands = [match.group(2) for match in BLOCK.finditer(text)]
         if len(commands) == 1:
+            idle = 0
             result = run(commands[0])
             on_event("command", {"step": step, "command": commands[0], **asdict(result)})
             feedback = f"exit code: {result.exit_code}\n{result.output or '(no output)'}"
-        elif not commands and DONE.search(text):
+        elif not commands and (DONE.search(text) or CLOSING.search(text)):
             # โมเดลบอกว่าเสร็จไม่ได้แปลว่าเสร็จ ต้องผ่านการตรวจของเราก่อน
             check = verify(text)
             on_event("verify", _describe(step, check, claimed=True))
@@ -123,16 +143,36 @@ def solve(
             feedback = f"Not done yet. {check.output}"
         else:
             on_event("bad_format", {"step": step, "blocks": len(commands)})
+            wrong = (
+                f"your reply had {len(commands)} bash blocks" if text else "your reply was empty"
+            )
             feedback = (
-                f"Nothing was run: your reply had {len(commands)} bash blocks. "
-                "Send exactly one ```bash block, or finish with a line that says only TASK_DONE."
+                f"Nothing was run: {wrong}. There are no tools to call here. Send exactly one "
+                "block like the one below, or finish with a line that says only TASK_DONE."
+                "\n\n```bash\nls\n```"
+            )
+        if 0 < (left := max_steps - step) <= HURRY:
+            feedback += (
+                f"\n\nReplies left: {left}. Finish, and send the last reply before they run out."
             )
         messages.append({"role": "user", "content": feedback})
 
-    # ครบเพดานแล้วแต่งานอาจเสร็จพอดี ตรวจให้อีกครั้งก่อนตัดสิน
+    # หยุดก่อนที่มันจะบอกว่าเสร็จ แต่งานอาจเสร็จพอดี ตรวจให้อีกครั้งก่อนตัดสิน
     check = verify("")
     on_event("verify", _describe(step, check, claimed=False))
-    return Outcome(check.ok, "token_budget" if meter.empty else "max_steps", step, check)
+    reason = "token_budget" if meter.empty else "stuck" if idle == STUCK else "max_steps"
+    return Outcome(check.ok, reason, step, check)
+
+
+def _shorten(messages: list[dict[str, str]]) -> bool:
+    """ตัดข้อความเก่าครึ่งหนึ่งให้เหลือแค่ต้นๆ เว้นโจทย์กับข้อความล่าสุด คืน False ถ้าไม่เหลือให้ตัดแล้ว"""
+    long = [message for message in messages[1:-1] if len(message["content"]) > OLD_LENGTH * 2]
+    for message in long[: (len(long) + 1) // 2]:
+        start = message["content"][:OLD_LENGTH]
+        message["content"] = (
+            f"{start}\n[the rest was cut to save space, run it again if you need it]"
+        )
+    return bool(long)
 
 
 def _describe(step: int, check: Check, claimed: bool) -> dict[str, Any]:

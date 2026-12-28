@@ -24,9 +24,14 @@ NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
 # จดว่าไฟล์ไหนขึ้นบรรทัดแบบ Windows (CRLF) ทั้งไฟล์
 NOTE_CRLF = "{ git ls-files --eol -z | grep -z '^i/crlf ' | cut -z -f 2- || true; } > .git/yok-crlf"
 
+# ทำก่อนดูว่าแก้อะไรไป
 # AI มักเขียนไฟล์ใหม่ทั้งไฟล์ด้วย LF ถ้าของเดิมเป็น CRLF ทุกบรรทัดจะดูเหมือนถูกแก้
-# จึงเปลี่ยนกลับให้ก่อนดูว่าแก้อะไร โดยไม่ไปเติมอะไรให้บรรทัดสุดท้ายที่ไม่มีขึ้นบรรทัด
-KEEP_CRLF = r"""
+# จึงเปลี่ยนกลับให้ โดยไม่ไปเติมอะไรให้บรรทัดสุดท้ายที่ไม่มีขึ้นบรรทัด
+# ส่วนโฟลเดอร์ที่มันสั่ง dotnet publish ไว้ไม่ใช่สิ่งที่แก้ ดูออกจากไฟล์ที่ .NET ทำให้ทุกครั้ง
+TIDY = r"""
+git ls-files -z --others --exclude-standard -- '*.deps.json' | while IFS= read -r -d '' file; do
+  printf '/%s/\n' "$(dirname -- "$file")" >> .git/info/exclude
+done
 git diff --name-only -z --diff-filter=M yok-base | while IFS= read -r -d '' file; do
   grep -qzxF -- "$file" .git/yok-crlf || continue
   grep -qv $'\r$' "$file" || continue
@@ -394,7 +399,7 @@ class Sandbox:
         _docker("commit", "--change", "LABEL yok=", self._id, name)
 
     def _changes(self, *options: str, paths: Sequence[str]) -> bytes:
-        self._exec("bash", "-c", KEEP_CRLF)
+        self._exec("bash", "-c", TIDY)
         self._exec("git", "add", "-A")
         return self._exec(*DIFF, *options, "yok-base", "--", *paths)
 
