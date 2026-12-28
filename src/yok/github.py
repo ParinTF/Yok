@@ -53,8 +53,11 @@ FOLDER = re.compile(r"^### (?:โฟลเดอร์|Folder)[ \t]*\n+(.+)\n*",
 WISH = re.compile(r"^### (?:อยากให้ทำอะไร|What to do)[ \t]*\n+(.+)\n*", re.MULTILINE)
 NEW = re.compile(r"ของใหม่|something new", re.IGNORECASE)
 
-MINE = "<!-- yok -->"  # ท้ายทุกข้อความของ yok จะได้ไม่อ่านคำตอบของตัวเองเป็นคำสั่ง
+MINE = "<!-- yok -->"  # ปิดท้ายทุกข้อความของ yok จะได้ไม่อ่านคำตอบของตัวเองเป็นคำสั่ง
+# ก่อนหน้านั้นบอกว่ารับเรื่องแล้ว ทำแล้ว หรือลองแล้วไม่สำเร็จ โดยรวมถึงข้อความเลขไหน
+MARK = re.compile(rf"<!-- yok (took|did|tried) (\d+) -->\s*{MINE}\s*$")
 QUIET = "@\u200b"  # เห็นเป็น @ ธรรมดา แต่ GitHub ไม่นับว่าเรียกใคร
+LONGEST = 60_000  # GitHub ไม่รับข้อความที่ยาวเกิน 65,536 ตัวอักษร
 # คำตอบที่มีแค่คำขอบคุณ ไม่ได้ขอให้ทำอะไรต่อ
 THANKS = re.compile(
     r"^(?:(?:ขอบ(?:คุณ|ใจ)|โอเค|เยี่ยม|ดีมาก|สุดยอด|thank(?: you|s)?|ok(?:ay)?|great|nice|lgtm"
@@ -79,28 +82,38 @@ class Issue:
     number: int
     title: str
     body: str
-    replies: tuple[str, ...] = ()  # สิ่งที่คนมีสิทธิ์ตอบต่อท้าย เก่าสุดก่อน
+    replies: tuple[str, ...] = ()  # สิ่งที่คนมีสิทธิ์ตอบต่อท้าย เก่าสุดก่อน ไม่รวมคำขอบคุณ
     branch: str = ""  # branch ที่ yok เคยทำไว้ให้ issue นี้ และยังไม่ได้รวมเข้าไป
     labels: tuple[str, ...] = ()
+    # เรื่องที่ขอมีได้หลายเรื่อง คือสิ่งที่เปิด issue มา ตามด้วยคำตอบทีละข้อความ
+    done: int = 0  # โค้ดมีแล้วกี่เรื่อง
+    tried: int = 0  # เคยลองทำไปแล้วกี่เรื่อง รวมที่ทำไม่สำเร็จ
+    until: int = 0  # เลขของข้อความล่าสุดที่รวมอยู่ในรอบนี้
 
     @property
     def text(self) -> str:
-        """สิ่งที่คนเล่า ไม่รวมส่วนที่เขียนไว้บอกโปรแกรม"""
-        title = re.sub(r"^yok:\s*", "", self.title, flags=re.IGNORECASE)
-        body = WISH.sub("", FOLDER.sub("", self.body))
-        said = f"{title}\n\n{re.sub(r'^### .*$', '', body, flags=re.MULTILINE).strip()}".strip()
-        *before, last = [said, *self.replies]
-        return FOLLOW_UP.format(first="\n\n".join(before), last=last) if before else last
+        """สิ่งที่ต้องทำรอบนี้ ไม่รวมส่วนที่เขียนไว้บอกโปรแกรม"""
+        asked = self._asked()
+        last = "\n\n".join(asked[self.done :])
+        if not self.done:
+            return last
+        return FOLLOW_UP.format(first="\n\n".join(asked[: self.done]), last=last)
 
     @property
-    def thanks(self) -> bool:
-        """คนแค่ขอบคุณ ไม่ต้องเปิดเครื่องมาทำอะไร"""
-        return bool(self.replies and THANKS.match(self.replies[-1].strip()))
+    def idle(self) -> bool:
+        """ไม่มีเรื่องใหม่ คนแค่ขอบคุณ หรือรอบก่อนทำข้อความนี้ไปด้วยแล้ว ไม่ต้องเปิดเครื่องมาทำอะไร"""
+        return self.tried > len(self.replies)
 
     @property
     def fix_title(self) -> str:
-        told = self.replies[-1] if self.replies else self.text or self.title
+        told = self._asked()[self.done] or self.title
         return f"{'เพิ่ม' if self.new else 'แก้'} #{self.number}: {told.splitlines()[0]}"[:100]
+
+    def _asked(self) -> list[str]:
+        title = re.sub(r"^yok:\s*", "", self.title, flags=re.IGNORECASE)
+        body = WISH.sub("", FOLDER.sub("", self.body))
+        first = f"{title}\n\n{re.sub(r'^### .*$', '', body, flags=re.MULTILINE).strip()}".strip()
+        return [first, *self.replies]
 
     @property
     def new(self) -> bool:
@@ -140,22 +153,52 @@ def parse(text: str) -> tuple[str, int]:
     return found.group(1), int(found.group(2))
 
 
-def read(repo: str, number: int) -> Issue:
+def read(repo: str, number: int, board: str | None = None) -> Issue:
+    """อ่าน issue กับคำตอบทั้งหมด แล้วดูว่าเรื่องไหนทำไปแล้ว
+
+    board คือเลขของข้อความที่รับเรื่องรอบนี้ไว้ ทุกเครื่องที่ช่วยกันจะได้ทำเรื่องเดียวกัน
+    ใครตอบเพิ่มหลังจากนั้นเป็นเรื่องของรอบหน้า
+    """
     fields = "title,body,comments,labels"
     data = json.loads(_gh("issue", "view", str(number), "--repo", repo, "--json", fields))
-    replies = [
-        _plain(comment["body"])
-        for comment in data.get("comments", [])
-        if comment["authorAssociation"] in TRUSTED and MINE not in comment["body"]
-    ]
-    branch = _earlier(repo, number) if replies else ""
+    comments = {int(one["url"].rpartition("-")[2]): one for one in data.get("comments", [])}
+    trusted = {place for place, one in comments.items() if one["authorAssociation"] in TRUSTED}
+    marks = {  # คนอื่นปลอมว่าทำแล้วไม่ได้
+        place: (found[1], int(found[2]))
+        for place, one in comments.items()
+        if (place in trusted or one["viewerDidAuthor"]) and (found := MARK.search(one["body"]))
+    }
+    took = marks.get(int(board or 0))
+    until = took[1] if took else max(comments, default=0)
+    replies = {
+        place: text
+        for place, one in comments.items()
+        if place in trusted and place <= until and not one["body"].rstrip().endswith(MINE)
+        if (text := _plain(one["body"])) and not THANKS.match(text)
+    }
+
+    def covered(*kinds: str) -> int:
+        """กี่เรื่องที่ข้อความแบบนี้ของ yok รวมไว้แล้ว เรื่องแรกคือสิ่งที่เปิด issue มา"""
+        last = max((to for what, to in marks.values() if what in kinds), default=-1)
+        return sum(place <= last for place in [0, *replies])
+
+    done, tried = covered("did"), covered("did", "tried")
+    if os.environ.get("GITHUB_EVENT_NAME") != "issue_comment":
+        tried = 0  # สั่งด้วยป้ายหรือสั่งเอง ไม่ใช่เพราะมีคนตอบ จึงต้องทำเสมอ
+    again = done > len(replies)  # ทำครบแล้วแต่สั่งอีก แปลว่าให้ลองใหม่ตั้งแต่ต้น
+    branch = _earlier(repo, number) if replies and not again else ""
+    if again:
+        done = 0
+    elif branch and not marks:
+        done = len(replies)  # รอบก่อนไม่ได้ตอบไว้ใน issue เดาว่าเหลือแค่เรื่องล่าสุด
     labels = tuple(label["name"] for label in data.get("labels", []))
-    return Issue(repo, number, data["title"], _plain(data["body"]), tuple(replies), branch, labels)
+    said = data["title"], _plain(data["body"]), tuple(replies.values())
+    return Issue(repo, number, *said, branch, labels, done, tried, until)
 
 
 def _plain(text: str) -> str:
-    """สิ่งที่พิมพ์บนหน้าเว็บของ GitHub อาจขึ้นบรรทัดใหม่แบบ Windows"""
-    return text.replace("\r\n", "\n")
+    """สิ่งที่คนอ่านเห็นบนหน้าเว็บของ GitHub ไม่รวมส่วนที่ซ่อนไว้ และขึ้นบรรทัดใหม่แบบเดียวเสมอ"""
+    return re.sub(r"<!--.*?-->", "", text.replace("\r\n", "\n"), flags=re.DOTALL).strip()
 
 
 def _earlier(repo: str, number: int) -> str:
@@ -168,12 +211,15 @@ def _earlier(repo: str, number: int) -> str:
     return "" if json.loads(_gh("pr", "list", "--repo", repo, *merged)) else names[-1]
 
 
-def comment(issue: Issue, text: str) -> str:
-    """ตอบใน issue ให้คนที่รออยู่เห็น คืนเลขของข้อความ"""
-    where = [str(issue.number), "--repo", issue.repo]
+def comment(issue: Issue, text: str, mark: str = "") -> str:
+    """ตอบใน issue ให้คนที่รออยู่เห็น คืนเลขของข้อความ ส่วน mark คือคำใน MARK"""
+    parts = [_quiet(text)[:LONGEST]]
     if run := os.environ.get("GITHUB_RUN_ID"):  # กำลังรันบน GitHub Actions
-        text += f"\n\n[ดูทุกขั้นที่ทำ](https://github.com/{issue.repo}/actions/runs/{run})"
-    link = _gh("issue", "comment", *where, "--body", f"{_quiet(text)}\n\n{MINE}")
+        parts.append(f"[ดูทุกขั้นที่ทำ](https://github.com/{issue.repo}/actions/runs/{run})")
+    if mark:
+        parts.append(f"<!-- yok {mark} {issue.until} -->")
+    body = "\n\n".join([*parts, MINE])
+    link = _gh("issue", "comment", str(issue.number), "--repo", issue.repo, "--body", body)
     return link.rpartition("-")[2]
 
 
@@ -186,8 +232,9 @@ def open_board(issue: Issue, count: int, plan: str = "", names: Sequence[str] = 
         parts.append(f"สิ่งที่จะได้\n\n{plan}")
     if names:
         listed = "\n".join(f"- `{name}`" for name in names)
-        parts += [f"{AGREED}\n\n{listed}", "ถ้าไม่ตรงใจ ตอบในนี้ได้เลย"]
-    return comment(issue, "\n\n".join(parts))
+        parts.append(f"{AGREED}\n\n{listed}")
+    parts.append("อยากเปลี่ยนหรือเพิ่มอะไร ตอบในนี้ได้เลย จะทำต่อให้หลังรอบนี้เสร็จ")
+    return comment(issue, "\n\n".join(parts), "took")
 
 
 def agreed(issue: Issue, board: str) -> list[str]:
@@ -370,7 +417,8 @@ def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
     body = result / "pull-request.md"
     report = (result / "report.md").read_text(encoding="utf-8")
     note = "PR นี้เขียนโดย AI ผ่านเทสต์แล้ว แต่ยังต้องมีคนอ่านก่อนกดรับ"
-    body.write_text(_quiet(f"{note}\n\nFixes #{issue.number}\n\n{report}"), encoding="utf-8")
+    text = _quiet(f"{note}\n\nFixes #{issue.number}\n\n{report}")
+    body.write_text(text[:LONGEST], encoding="utf-8")
     where = ["--repo", issue.repo, "--base", base, "--head", branch]
     title = ["--title", _quiet(issue.fix_title)]
     try:

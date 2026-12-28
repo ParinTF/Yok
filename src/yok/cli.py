@@ -192,7 +192,7 @@ def _issue(args: argparse.Namespace, console: Console) -> int:
     if args.board:
         return _board(args, view, github.read(repo, number))
     if args.team:
-        return _team(args, view, github.read(repo, number))
+        return _team(args, view, github.read(repo, number, args.progress))
     url = _handle_issue(args, view, repo, number, _approver(args, view))
     return 0 if url else 1
 
@@ -200,7 +200,7 @@ def _issue(args: argparse.Namespace, console: Console) -> int:
 def _board(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
     """เปิดข้อความบอกความคืบหน้า ถ้าขอของใหม่ก็ตกลงชื่อกันก่อน แล้วบอก workflow ว่าต้องเปิดกี่เครื่อง"""
     plan, names, number = "", [], ""
-    teams = [] if issue.thanks else [*range(1, args.board + 1)]
+    teams = [] if issue.idle else [*range(1, args.board + 1)]
     if teams:
         try:
             if issue.new and len(teams) > 1:
@@ -208,7 +208,7 @@ def _board(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
                     job = _job(args, issue.place(folder), issue.text)
                     plan, names = bugs.plan(job, _model_for(args)("planner"), view)
         except Exception as error:
-            github.comment(issue, f"ยังไม่ได้เริ่ม\n\n```\n{error}\n```")
+            github.comment(issue, f"ยังไม่ได้เริ่ม\n\n```\n{error}\n```", "tried")
             raise
         number = github.open_board(issue, args.board, plan, names)
     with Path(os.environ.get("GITHUB_OUTPUT", os.devnull)).open("a", encoding="utf-8") as output:
@@ -260,15 +260,15 @@ def _watch(args: argparse.Namespace, console: Console) -> int:
 def _handle_issue(
     args: argparse.Namespace, view: View, repo: str, number: int, approve: bugs.Approve
 ) -> str:
-    issue = github.read(repo, number)
+    issue = github.read(repo, number, args.progress)
     view.console.print(f"\n#{issue.number} {issue.title}")
 
-    def tell(text: str) -> None:
+    def tell(text: str, mark: str = "tried") -> None:
         if args.comment:
-            github.comment(issue, text)
+            github.comment(issue, text, mark)
 
     if not args.judge:
-        tell("รับเรื่องแล้ว กำลังทำอยู่")
+        tell("รับเรื่องแล้ว กำลังทำอยู่", "took")
     try:
         with github.checkout(issue) as folder:
             job = replace(_job(args, issue.place(folder), issue.text), new=issue.new)
@@ -291,7 +291,7 @@ def _handle_issue(
     more = "ถ้ายังไม่ใช่หรืออยากได้อะไรเพิ่ม ตอบในนี้ได้เลย"
     story = github.story(result.folder)
     done = "ทำให้แล้ว" if issue.new else "แก้แล้ว"
-    tell(f"{done}{doubt} [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{story}\n\n{more}")
+    tell(f"{done}{doubt} [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{story}\n\n{more}", "did")
     view.console.print(Text(f"เปิดดูได้ที่ {url}", "bold green"))
     return url
 
@@ -552,7 +552,7 @@ def _parser() -> argparse.ArgumentParser:
     watch.add_argument("--every", type=int, default=60, help="เช็กทุกกี่วินาที")
     watch.add_argument("--once", action="store_true", help="เช็กรอบเดียวแล้วจบ")
     watch.add_argument("--comment", action="store_true", help="ตอบความคืบหน้าไว้ใน issue ด้วย")
-    watch.set_defaults(action=_watch, judge=None)
+    watch.set_defaults(action=_watch, judge=None, progress=None)
     return parser
 
 

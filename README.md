@@ -129,7 +129,7 @@ yok opens SQL Server Developer in a container, points the connection strings in 
 
 [Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub, and stops waiting once three are done. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
 
-If it is not what you meant, or you want more, reply in the issue. yok goes on from there and updates the same pull request.
+If it is not what you meant, or you want more, reply in the issue. yok goes on from there and updates the same pull request. What you write while the teams are still at work is taken up when they are done.
 
 It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes about half an hour for a bug, sometimes an hour. Something new takes a little longer. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
 

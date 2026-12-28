@@ -19,8 +19,14 @@ permissions:
   issues: write
   pull-requests: write
 
+# Work on the same issue waits its turn. GitHub drops a waiting run when another one joins the group,
+# so events that nothing is done about get a group of their own
 concurrency:
-  group: issue-${{ github.event.issue.number }}
+  group: >-
+    issue-${{ github.event.issue.number }}-${{
+    (github.event.action == 'labeled' && github.event.label.name != 'yok' ||
+    github.event.comment && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+    github.event.comment.author_association)) && github.run_id || 'work' }}
 
 env:
   ISSUE: ${{ github.repository }}#${{ github.event.issue.number }}
@@ -38,7 +44,7 @@ jobs:
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
       (startsWith(github.event.issue.title, 'yok:') || contains(github.event.issue.labels.*.name, 'yok')) &&
-      !contains(github.event.comment.body, '<!-- yok -->'))
+      !endsWith(github.event.comment.body, '<!-- yok -->'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -49,6 +55,12 @@ jobs:
       teams: ${{ steps.start.outputs.teams }}
       board: ${{ steps.start.outputs.board }}
     steps:
+      # The first answer takes a few minutes, so show right away that somebody is listening
+      - run: gh api "repos/$GITHUB_REPOSITORY/issues/$HEARD/reactions" -f content=eyes --silent || true
+        env:
+          HEARD: >-
+            ${{ github.event.comment && format('comments/{0}', github.event.comment.id) ||
+            github.event.issue.number }}
       - uses: actions/checkout@v6
         with:
           repository: ParinTF/Yok
@@ -71,7 +83,7 @@ jobs:
 
   team:
     needs: start
-    if: needs.start.outputs.teams != '[]' # Somebody only said thanks
+    if: needs.start.outputs.teams != '[]' # Somebody only said thanks, or it is done already
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +135,9 @@ jobs:
           path: teams
           pattern: team-*
           merge-multiple: false
-      - run: uv run yok issue "$ISSUE" --judge teams --comment
+      - run: >-
+          uv run yok issue "$ISSUE" --judge teams --comment
+          --progress ${{ needs.start.outputs.board }}
       - if: always()
         run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
       # One HTML file that plays the whole job back. It opens in the browser, on a phone too

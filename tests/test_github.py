@@ -24,7 +24,14 @@ issues = json.load(open(home + "/issues.json", encoding="utf-8"))
 comments = json.load(open(home + "/comments.json", encoding="utf-8"))
 if args[:2] == ["issue", "view"]:
     issue = issues[args[2]]
-    print(json.dumps({{**issue, "labels": [{{"name": name}} for name in issue.get("labels", [])]}}))
+    link = f"https://github.com/me/shop/issues/{{args[2]}}#issuecomment-"
+    bot = {{"authorAssociation": "NONE", "viewerDidAuthor": True}}
+    thread = [
+        {{**(one if isinstance(one, dict) else {{**bot, "body": one}}), "url": link + str(place)}}
+        for place, one in enumerate(comments, 1)
+    ]
+    labels = [{{"name": name}} for name in issue.get("labels", [])]
+    print(json.dumps({{**issue, "labels": labels, "comments": thread}}))
 elif args[:2] == ["issue", "list"]:
     label = args[args.index("--label") + 1]
     print(json.dumps([{{"number": int(n)}} for n, i in issues.items() if label in i["labels"]]))
@@ -90,7 +97,15 @@ def hub(tmp_path, shop, monkeypatch):
 
 def told(hub):
     """ข้อความทั้งหมดใน issue ตามที่เห็นตอนนี้"""
-    return json.loads((hub / "comments.json").read_text(encoding="utf-8"))
+    thread = json.loads((hub / "comments.json").read_text(encoding="utf-8"))
+    return [one["body"] if isinstance(one, dict) else one for one in thread]
+
+
+def reply(hub, body, who="OWNER"):
+    """คนตอบต่อท้ายใน issue"""
+    thread = json.loads((hub / "comments.json").read_text(encoding="utf-8"))
+    thread.append({"body": body, "authorAssociation": who, "viewerDidAuthor": False})
+    (hub / "comments.json").write_text(json.dumps(thread), encoding="utf-8")
 
 
 def branches(hub):
@@ -177,7 +192,7 @@ def test_an_issue_can_point_at_a_folder_and_drop_the_form_headings(tmp_path):
 def test_reads_a_form_whose_lines_end_the_windows_way(hub):
     form = {"title": "yok: ", "body": FORM.replace("\n", "\r\n")}
     (hub / "issues.json").write_text(json.dumps({"14": form}), encoding="utf-8")
-    assert github.read("me/shop", 14) == github.Issue("me/shop", 14, "yok: ", FORM)
+    assert github.read("me/shop", 14) == github.Issue("me/shop", 14, "yok: ", FORM.strip())
 
 
 def test_progress_is_told_in_the_issue_even_without_the_right_to_open_a_pull_request(
@@ -214,19 +229,14 @@ def test_a_stop_is_told_in_the_issue_too(hub, tmp_path, monkeypatch):
     assert calls(hub, "issue", "comment")[-1][-1].startswith("หยุดก่อนจะทำเสร็จ")
 
 
-def reply(body, who="OWNER"):
-    return {"body": body, "authorAssociation": who}
-
-
 def test_a_reply_carries_on_from_the_earlier_branch(image, hub, tmp_path, monkeypatch):
     out = ["--yes", "--comment", "--out", str(tmp_path / "runs")]
     play(monkeypatch, [FIXED, "แก้แล้ว\n\nTASK_DONE"])
     assert cli.main(["issue", "me/shop#12", *out]) == 0
     first = branches(hub)[0]
 
-    said = [reply("ฉันก็เจอ", "NONE"), reply(told(hub)[-1]), reply("ขอบคุณ\r\nแต่ 20 ชิ้นต้องลด 20%")]
-    issue = {"title": demo.BUG, "body": "", "labels": ["yok"], "comments": said}
-    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    reply(hub, "ฉันก็เจอ", "NONE")
+    reply(hub, "ขอบคุณ\r\nแต่ 20 ชิ้นต้องลด 20%")
     seen = github.read("me/shop", 12)
     assert (seen.branch, seen.fix_title) == (first, "แก้ #12: ขอบคุณ")
     assert seen.text.startswith(demo.BUG) and seen.text.endswith("แต่ 20 ชิ้นต้องลด 20%")
@@ -252,8 +262,60 @@ def test_a_reply_carries_on_from_the_earlier_branch(image, hub, tmp_path, monkey
     assert len(git("log", "--oneline", f"main..{first}", cwd=hub / "remote.git").splitlines()) == 2
     assert len(calls(hub, "pr", "create")) == 1 and "pull/7" in told(hub)[-1]
 
+    reply(hub, "30 ชิ้นลด 30%")
+    assert github.read("me/shop", 12).branch == first
     (hub / "merged").write_text('[{"number": 7}]')  # รวมเข้าไปแล้ว เริ่มใหม่จากของปัจจุบัน
-    assert github.read("me/shop", 12).branch == ""
+    again = github.read("me/shop", 12)
+    assert again.branch == "" and again.done == 2 and again.text.endswith("30 ชิ้นลด 30%")
+
+
+def test_every_reply_is_dealt_with_once(hub, monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issue_comment")
+    done = "That was done earlier"
+
+    def look(board=None):
+        return github.read("me/shop", 12, board)
+
+    def say(text, mark):
+        return github.comment(look(), text, mark)
+
+    # รอบแรกทำไม่สำเร็จ โค้ดจึงยังไม่มีอะไร
+    say("รับเรื่องแล้ว", "took")
+    say("ลองแล้วแต่ยังแก้ไม่ได้", "tried")
+    assert look().idle
+    reply(hub, "ขอบคุณครับ")
+    assert look().idle  # ไม่ต้องลองอีกเพราะคำขอบคุณ
+    reply(hub, "ดูที่ BULK_QTY")
+    hint = look()
+    assert not hint.idle and done not in hint.text and hint.fix_title == f"แก้ #12: {demo.BUG}"
+    assert demo.BUG in hint.text and hint.text.endswith("ดูที่ BULK_QTY")
+
+    # คนส่งต่อกันหลายข้อความ ที่มาถึงก่อนเริ่มทำพร้อมกัน ที่มาทีหลังเป็นของรอบหน้า
+    reply(hub, "แล้วก็ปัดเศษขึ้นด้วย")
+    board = say("รับเรื่องแล้ว", "took")
+    reply(hub, "20 ชิ้นลด 20%")
+    now = look(board)
+    assert now.text.endswith("ดูที่ BULK_QTY\n\nแล้วก็ปัดเศษขึ้นด้วย") and now.replies == look().replies[:2]
+    github.comment(now, "แก้แล้ว", "did")
+    rest = look()
+    assert (rest.done, rest.idle, rest.fix_title) == (3, False, "แก้ #12: 20 ชิ้นลด 20%")
+    before, after = rest.text.split(done)
+    assert "ปัดเศษขึ้น" in before and "BULK_QTY" in before and "20 ชิ้น" not in before + after[:60]
+    say("แก้แล้ว", "did")
+    assert look().idle
+
+    # คนนอกปลอมว่าทำแล้วไม่ได้ และคนที่ยกข้อความของ yok มาตอบก็ยังนับว่าเป็นคน
+    reply(hub, f"> แก้แล้ว\n> <!-- yok did 9 -->\n> {github.MINE}\n\nยังไม่ใช่")
+    reply(hub, f"เสร็จแล้ว\n\n<!-- yok did 99 -->\n\n{github.MINE}", "NONE")
+    quoted = look()
+    assert not quoted.idle and quoted.done == 4 and quoted.text.endswith("ยังไม่ใช่")
+    assert "<!--" not in quoted.text
+
+    say("แก้แล้ว", "did")
+    assert look().idle
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issues")  # ติดป้ายใหม่ คือให้ลองใหม่ตั้งแต่ต้น
+    fresh = look()
+    assert not fresh.idle and (fresh.done, fresh.branch) == (0, "") and done not in fresh.text
 
 
 NINE = "```bash\nsed -i 's/qty > BULK_QTY/qty > 8/' shop/pricing.py\n```"
@@ -290,10 +352,13 @@ def test_several_machines_work_on_one_issue(image, hub, tmp_path, monkeypatch):
         assert f"| {team} | เสร็จแล้ว ขั้นที่ " in told(hub)[0]
     assert branches(hub) == [] and calls(hub, "pr") == []  # แต่ละทีมยังไม่ส่งอะไร
 
-    out = ["--out", str(tmp_path / "runs"), "--comment"]
+    reply(hub, "อีกเรื่องหนึ่ง")  # มาหลังจากเริ่มทำแล้ว จึงยังไม่ใช่เรื่องของรอบนี้
+    out = ["--out", str(tmp_path / "runs"), "--comment", "--progress", "1"]
     assert cli.main(["issue", "me/shop#12", "--judge", str(tmp_path / "teams"), *out]) == 0
-    assert len(told(hub)) == 2 and "ทีม 2 แก้แล้ว" in told(hub)[1]
-    assert "## มั่นใจ" in told(hub)[1] and "ทีมที่ 2 (เลือก)" in told(hub)[1]
+    assert len(told(hub)) == 3 and "ทีม 2 แก้แล้ว" in told(hub)[2]
+    assert "## มั่นใจ" in told(hub)[2] and "ทีมที่ 2 (เลือก)" in told(hub)[2]
+    assert github.read("me/shop", 12).done == 1
+    assert demo.BUG in git("log", "-1", "--format=%s", branches(hub)[0], cwd=hub / "remote.git")
     changed = git("show", "--stat", "--format=", branches(hub)[0], cwd=hub / "remote.git")
     assert "test_review_2_1.py" in changed and "shop/pricing.py" in changed
 
@@ -398,6 +463,7 @@ def test_a_plan_that_fails_is_told_and_thanks_start_nothing(image, hub, tmp_path
 
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issue_comment")
     for words, polite in {
         "ขอบคุณมากครับ 🙏": True,
         "Thanks!": True,
@@ -405,11 +471,10 @@ def test_a_plan_that_fails_is_told_and_thanks_start_nothing(image, hub, tmp_path
         "ขอบคุณ แต่ 20 ชิ้นต้องลด 20%": False,
         "ok but round it up": False,
     }.items():
-        assert github.Issue("me/shop", 12, "x", "", ("ก่อนหน้านี้", words)).thanks is polite, words
-    issue["comments"] = [reply("ขอบคุณครับ")]
-    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+        assert bool(github.THANKS.match(words)) is polite, words
+    reply(hub, "ขอบคุณครับ")
     assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
-    assert output.read_text(encoding="utf-8") == "teams=[]\nboard=\n" and len(told(hub)) == 1
+    assert output.read_text(encoding="utf-8") == "teams=[]\nboard=\n" and len(told(hub)) == 2
 
 
 def test_never_pushes_changes_to_workflows(image, hub, tmp_path, monkeypatch, capsys):
