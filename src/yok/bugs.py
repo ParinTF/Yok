@@ -49,6 +49,7 @@ WRONG_COMMAND = re.compile(r"error MSB(?:10\d\d|4025)|Ran 0 tests|no tests ran")
 # ไฟล์เทสต์ตามที่แต่ละภาษานิยมตั้งชื่อ เช่น tests/x.py, x.test.ts, x_test.go, ShopTests/X.cs
 TEST_FILE = re.compile(r"(?:^|/)tests?(?:/|_|\.)|[._]test\.|Tests?(?:/|\.cs)|(?:^|/)__tests__/")
 A_FILE = re.compile(r"[\w./-]*\w\.[a-z]{1,6}\b")  # เช่น shop/pay.py
+A_CALL = re.compile(r"\b([A-Za-z_]\w*)\(")  # เช่น split(total, months)
 
 APPEALS = 5  # ให้คนเขียนเทสต์กลับมาดูใหม่ได้กี่ครั้งต่องาน
 REFUSALS = 2  # ถ้ามันยืนยันของเดิมครบเท่านี้แล้ว ก็ไม่ถามซ้ำอีก
@@ -161,11 +162,20 @@ def settle(bench: Bench, lab: Lab, wish: str, model: Model) -> tuple[str, list[s
         named = [name for name in fields("NAME", text, whole=True) if name] or guessed
         return [name for name in named if not TEST_FILE.search("".join(A_FILE.findall(name)[:1]))]
 
+    # ถ้าเปลี่ยนชื่อที่คนขอบอกมาเอง ทุกทีมจะผิดเหมือนกันหมดโดยไม่มีใครค้าน
+    given = list(dict.fromkeys(A_CALL.findall(wish)))
+
     def verify(text: str) -> Check:
-        if names(text):
-            return Check(True, "")
-        lead = "Every new name needs a line of its own that starts with the word NAME, such as"
-        return Check(False, f"{lead} `{prompts.PLANNED}`.")
+        agreed = "\n".join(names(text))
+        if not agreed:
+            lead = "Every new name needs a line of its own that starts with the word NAME, such as"
+            return Check(False, f"{lead} `{prompts.PLANNED}`.")
+        lost = [f"`{name}`" for name in given if not re.search(rf"\b{name}\b", agreed)]
+        given.clear()  # เตือนครั้งเดียว บางทีเป็นชื่อของที่มีอยู่แล้ว
+        if lost:
+            told = f"The request gives the name {', '.join(lost)}"
+            return Check(False, f"{told}. If that is something new, keep the name.")
+        return Check(True, "")
 
     with lab.box() as box:
         system = prompts.planner(lab)

@@ -97,16 +97,20 @@ engineers will build it and write tests for it without talking to each other, so
 agree on how it looks from the outside. Decide that and nothing else. Do not build anything and \
 do not write files, because only your last reply is kept.
 
-Keep every name that the request gives. For the rest choose files, names and shapes that fit the \
-code around them: what is called, with which parameters, what comes back and how a refusal is \
-reported. Name only what the request cannot do without. If it leaves something open, say so and do \
-not fill it in.
+Keep every name that the request gives. For the rest choose files, names and types that fit the \
+code around them: what is called, with which parameters, what type comes back and which error \
+reports a refusal. Name only what the request cannot do without.
+
+Do not write down how anything is worked out, sorted, rounded, counted or written, not even when \
+it looks clear. The engineers check each other, and that only works when each of them reads the \
+request alone. What you add would be a mistake that all of them make together.
 
 The last reply is one <<nothing>>. It has:
 - at most five short lines for the person who asked, in their language, on what they will be able \
 to do, with real values
 - for every new name that other code will use a line that starts with the word NAME, such as \
-`{example}`, but none for tests, because everybody writes their own
+`{example}`, with nothing after it that explains, and none for tests, because everybody writes \
+their own
 - a line that says only TASK_DONE
 
 The files that matter most are shown with the request. If they are enough, your first reply is \
@@ -114,14 +118,17 @@ already the last one. If not, look at the code that the request touches first, w
 two commands. For those:
 
 {rules}"""
-PLANNED = "NAME: shop/notes.py add_note(order, text) returns the note, ValueError if text is empty"
+PLANNED = "NAME: shop/notes.py add_note(order: Order, text: str) -> Note, or ValueError"
 
 AGREED = """\
 {request}
 
 Everyone who works on this has agreed on these names, so use them exactly:
 
-{names}"""
+{names}
+
+They settle what things are called and which types they have, nothing else. If a line says more \
+than that, go by the request."""
 
 FIXER = """\
 You are a software engineer {job}

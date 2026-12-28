@@ -366,6 +366,15 @@ def test_teams_agree_on_names_before_they_build(image, hub, tmp_path, monkeypatc
         assert "| 2 | กำลังเปิดเครื่อง |" in board and "仓库" not in board and "You can" not in board
         assert ("ใช้คูปองได้" in board) is (given == lines)
 
+    # ชื่อที่คนขอบอกมาเองต้องไม่หายไป แต่เตือนแค่ครั้งเดียว
+    issue["body"] = f"{body} เรียก pay(total, code)"
+    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    other = "shop/coupons.py use(total: Decimal) -> Decimal"
+    for second in (name, other):
+        plan = Scripted([f"NAME: {other}\nTASK_DONE", f"NAME: {second}\nTASK_DONE"])
+        assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
+        assert github.agreed(github.read("me/shop", 12), str(len(told(hub)))) == [second]
+
     asked = []
 
     class Silent(Scripted):
