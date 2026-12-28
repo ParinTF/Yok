@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fnmatch
+import json
+import os
 import shlex
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,7 +16,19 @@ from typing import Any
 TEST_GROUPS = {"test", "tests", "testing", "dev", "develop", "development"}
 
 DOTNET_INPUTS = ("*.*proj", "*.props", "*.targets", "global.json", "packages.lock.json")
-IGNORED = {"bin", "obj", "node_modules", ".git", ".venv", "venv"}
+IGNORED = {"bin", "obj", "node_modules", "vendor", ".git", ".venv", "venv"}
+
+# ไฟล์ที่บอกว่าใช้ตัวไหนลง package และคำสั่งที่ลงตามนั้นเป๊ะๆ
+LOCKS = {
+    "package-lock.json": "npm ci",
+    "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+    "yarn.lock": "yarn install --immutable",
+}
+SOURCES = {
+    "go": ("*.go",),
+    "node": ("*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.vue", "*.svelte"),
+    "python": ("*.py",),
+}
 
 
 @dataclass(frozen=True)
@@ -24,7 +39,75 @@ class Recipe:
 
 
 def detect(repo: Path) -> Recipe:
-    return _dotnet(repo) or _python(repo) or Recipe()
+    if recipe := _dotnet(repo):
+        return recipe
+    amount = {
+        kind: sum(".min." not in path.name for pattern in names for path in find(repo, pattern))
+        for kind, names in SOURCES.items()
+    }
+    found = {"python": _python(repo) or Recipe(), "go": _go(repo), "node": _node(repo)}
+    if amount["node"] and not amount["python"]:  # สคริปต์ JavaScript เปล่าๆ ไม่มี package.json
+        found["node"] = found["node"] or Recipe("node")
+    # repo ที่มีหลายภาษา ดูว่าเขียนด้วยภาษาไหนเยอะสุด
+    return found[max((kind for kind, recipe in found.items() if recipe), key=amount.get)]
+
+
+def _go(repo: Path) -> Recipe | None:
+    modules = sorted(find(repo, "go.mod"))
+    if not modules:
+        return None
+    # รันเทสต์เปล่าๆ ไว้ก่อนหนึ่งรอบ ของที่ต้อง build นานๆ จะได้เสร็จตั้งแต่ตอนนี้
+    warm = "go mod download && (go test -run '^$' ./... > /dev/null 2>&1 || true)"
+    inputs = [path for pattern in ("go.mod", "go.sum", "go.work") for path in find(repo, pattern)]
+    web = _node(repo)  # หน้าเว็บที่อยู่ใน repo เดียวกัน
+    return Recipe(
+        "go",
+        " && ".join([_inside(repo, modules, warm), *([web.setup] if web else [])]),
+        tuple(sorted({*inputs, *(web.inputs if web else ())})),
+    )
+
+
+def _node(repo: Path) -> Recipe | None:
+    packages = sorted(find(repo, "package.json"))
+    if not packages:
+        return None
+    locks = [path for name in LOCKS for path in sorted(find(repo, name))]
+    if locks:
+        steps = [_inside(repo, [lock], LOCKS[lock.name]) for lock in locks]
+    else:
+        steps = [
+            _inside(repo, [path], f"{manager} install")
+            for path in packages
+            if (manager := _by(path))
+        ]
+    inputs = [
+        path
+        for name in ("package.json", ".npmrc", ".yarnrc.yml", "pnpm-workspace.yaml", *LOCKS)
+        for path in find(repo, name)
+    ]
+    setup = " && ".join(filter(None, steps))
+    return Recipe("node", setup, tuple(sorted(inputs)))
+
+
+def _by(package: Path) -> str:
+    """ของที่ package.json นี้ต้องใช้ ลงด้วยโปรแกรมไหน ว่างคือไม่ต้องลงอะไร"""
+    try:
+        wanted = json.loads(package.read_text(encoding="utf-8"))
+    except ValueError:
+        return ""
+    chosen = str(wanted.get("packageManager", "")).partition("@")[0]
+    if chosen in ("pnpm", "yarn"):  # ถึงไม่มีอะไรให้ลง ตัวมันเองก็ต้องโหลดไว้ก่อน
+        return chosen
+    parts = ("dependencies", "devDependencies", "workspaces")
+    return "npm" if any(wanted.get(name) for name in parts) else ""
+
+
+def _inside(repo: Path, files: Iterable[Path], command: str) -> str:
+    """คำสั่งที่รันในโฟลเดอร์ของแต่ละไฟล์"""
+    places = [file.parent.relative_to(repo).as_posix() for file in files]
+    return " && ".join(
+        command if place == "." else f"(cd {shlex.quote(place)} && {command})" for place in places
+    )
 
 
 def _dotnet(repo: Path) -> Recipe | None:
@@ -79,9 +162,10 @@ def _python(repo: Path) -> Recipe | None:
 
 def find(repo: Path, pattern: str) -> Iterator[Path]:
     """ไฟล์ใน repo ที่ชื่อตรงกับ pattern เว้นโฟลเดอร์ของที่สร้างใหม่ได้"""
-    for path in repo.rglob(pattern):
-        if not IGNORED & set(path.relative_to(repo).parts):
-            yield path
+    for folder, inner, names in os.walk(repo):
+        inner[:] = [name for name in inner if name not in IGNORED]
+        for name in fnmatch.filter(names, pattern):
+            yield Path(folder, name)
 
 
 def _toml(path: Path) -> dict[str, Any]:

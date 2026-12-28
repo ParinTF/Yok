@@ -8,10 +8,11 @@ import os
 import re
 import shlex
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
+from functools import cache
 from typing import Any
 
-from .loop import BLOCK, DONE, Model, Reply, TooLong, Usage
+from .loop import BLOCK, DONE, PLAIN, THOUGHTS, Manner, Model, Reply, TooLong, Usage
 
 DEFAULT_MODEL = "claude-sonnet-5-6"
 
@@ -39,6 +40,8 @@ def _refused(message: str) -> ModelError:
 class Claude:
     """Claude ผ่าน API ของ Anthropic"""
 
+    manner = PLAIN
+
     def __init__(self, name: str) -> None:
         import anthropic
 
@@ -48,13 +51,13 @@ class Claude:
         if not (self._client.api_key or self._client.auth_token):
             raise ModelError("ยังไม่ได้ตั้ง ANTHROPIC_API_KEY ดูวิธีตั้งใน README")
 
-    def ask(self, system: str, messages: list[dict[str, str]]) -> Reply:
+    def ask(self, system: str, messages: list[dict[str, Any]]) -> Reply:
         try:
             response = self._client.messages.create(
                 model=self.name,
                 max_tokens=16_000,
                 system=system,
-                messages=messages,
+                messages=[_bare(message) for message in messages],
                 # ทุกรอบส่งบทสนทนาเดิมซ้ำทั้งหมด แคชจึงลดค่าใช้จ่ายได้เยอะ
                 cache_control={"type": "ephemeral"},
             )
@@ -131,6 +134,20 @@ def unlooped(text: str) -> str:
     return text
 
 
+def _loops(text: str) -> bool:
+    """กำลังพิมพ์เรื่องเดิมวนไม่จบ นับแบบที่ต่างกันแค่ตัวเลขด้วย เช่น แต่งข้อมูลทีละแถวไปเรื่อยๆ"""
+    shape = re.sub(r"\d", "0", text)
+    return unlooped(shape) != shape
+
+
+def _whole(call: str) -> bool:
+    try:
+        json.loads(call)
+    except ValueError:
+        return False
+    return True
+
+
 def _command(call: str) -> str:
     """คำสั่งที่อยู่ในการเรียกหนึ่งครั้ง ว่างถ้าไม่ใช่เครื่องมือที่รับคำสั่งอย่างเดียว"""
     try:
@@ -162,20 +179,25 @@ BASH = {
     },
 }
 
+TOOL = Manner(
+    how="Exactly one call of the tool `bash` with the commands to run.",
+    nothing="that calls no tool",
+    unit="calls of `bash`",
+    again="Call the tool `bash` exactly once, or finish with a line that says only TASK_DONE.",
+)
+
 
 class OpenAICompatible:
     """เซิร์ฟเวอร์ที่พูดภาษาเดียวกับ OpenAI เช่น llama.cpp, vLLM, Ollama หรือ OpenAI เอง
 
-    เริ่มจากคุยเป็นข้อความธรรมดา แต่ gpt-oss กับโมเดลที่ฝึกมาคล้ายกันจะเรียกเครื่องมือที่มันเคยชินอยู่ดี
-    แล้วเซิร์ฟเวอร์ก็ทิ้งข้อความนั้นไปทั้งอันเพราะไม่มีเครื่องมือชื่อนั้น ถ้าเจอแบบนี้จะบอกมันว่ามี bash ให้เรียก
+    โมเดลเปิดที่ฝึกมาเป็น agent ถนัดเรียกเครื่องมือ ถ้าบังคับให้เขียนเป็นข้อความมันจะเขียนปนกันสองแบบแล้ววน
+    อยู่อย่างนั้น จึงบอกมันว่ามี bash ให้เรียก แล้วส่งบทสนทนาเก่ากลับไปในแบบที่มันพูดเอง
     """
 
     def __init__(self, name: str, base_url: str) -> None:
         import openai
 
         self.name = name
-        self._tools: dict[str, Any] = {}
-        self._offered = False
         self._sdk = openai
         self._client = openai.OpenAI(
             base_url=base_url,
@@ -183,29 +205,17 @@ class OpenAICompatible:
             max_retries=4,
             timeout=3600,  # โมเดลที่รันบน CPU อาจคิดนานเป็นสิบนาที
         )
+        self.manner = TOOL if _takes_tools(name, base_url) else PLAIN
 
-    def ask(self, system: str, messages: list[dict[str, str]]) -> Reply:
-        everything = [{"role": "system", "content": system}, *messages]
-        reply, _ = self._ask(everything, self._tools)
-        if reply.text or self._offered:
-            return reply
-        self._offered = True  # ลองครั้งเดียวพอ
-        tools = {"tools": [BASH]}
-        try:
-            again, called = self._ask(everything, tools)
-        except ModelError:  # เซิร์ฟเวอร์นี้ไม่รับเครื่องมือ
-            return reply
-        if called:
-            self._tools = tools
-        return Reply(again.text, reply.usage + again.usage)
-
-    def _ask(self, messages: list[dict[str, str]], options: dict[str, Any]) -> tuple[Reply, bool]:
+    def ask(self, system: str, messages: list[dict[str, Any]]) -> Reply:
+        options: dict[str, Any] = {"tools": [BASH]} if self.manner is TOOL else {}
+        everything = [{"role": "system", "content": system}, *_spoken(messages)]
         for tries_left in (2, 1, 0):
             answering = False
             try:
                 with self._client.chat.completions.create(
                     model=self.name,
-                    messages=messages,
+                    messages=everything,
                     stream=True,
                     stream_options={"include_usage": True},
                     **options,
@@ -220,12 +230,13 @@ class OpenAICompatible:
                 raise _refused(error.message) from error
         raise AssertionError("รอบสุดท้ายต้องคืนคำตอบหรือไม่ก็ error")
 
-    def _read(self, stream: Iterable[Any]) -> tuple[Reply, bool]:
+    def _read(self, stream: Iterable[Any]) -> Reply:
         """ฟังคำตอบไปทีละนิด จะได้หยุดได้ทันทีถ้าโมเดลเริ่มพิมพ์วน"""
         text = thoughts = ""
-        calls: dict[int, str] = {}
+        calls: dict[int, dict[str, str]] = {}
         used = None
         pieces = 0
+        looping = False
         for chunk in stream:
             used = chunk.usage or used
             if not chunk.choices:
@@ -233,14 +244,16 @@ class OpenAICompatible:
             pieces += 1
             said = chunk.choices[0].delta
             text += said.content or ""
-            thought = getattr(said, "reasoning_content", None) or getattr(said, "reasoning", None)
-            thoughts += thought or ""
-            for call in said.tool_calls or ():
-                if call.function:
-                    calls[call.index] = calls.get(call.index, "") + (call.function.arguments or "")
+            thoughts += getattr(said, THOUGHTS, None) or getattr(said, "reasoning", None) or ""
+            for part in said.tool_calls or ():
+                call = calls.setdefault(part.index, {"id": "", "name": "", "arguments": ""})
+                call["id"] = part.id or call["id"]
+                if part.function:
+                    call["name"] += part.function.name or ""
+                    call["arguments"] += part.function.arguments or ""
             if pieces % 50 == 0:
-                heard = (text, thoughts, *calls.values())
-                if any(unlooped(part) != part for part in heard):
+                heard = (text, thoughts, *(call["arguments"] for call in calls.values()))
+                if looping := any(map(_loops, heard)):
                     break
         if not pieces:
             raise ModelError("API ตอบกลับมาโดยไม่มีข้อความ")
@@ -250,19 +263,82 @@ class OpenAICompatible:
             cached = getattr(details, "cached_tokens", None) or 0
             fresh = used.prompt_tokens - cached
             usage = Usage(input=fresh, cache_read=cached, output=used.completion_tokens)
-        whole = plain(unlooped(text), calls.values()).strip() or unsaid(unlooped(thoughts))
-        return Reply(whole, usage), bool(calls)
+        text, thoughts = unlooped(text), unlooped(thoughts)
+        wanted = [call["arguments"] for call in calls.values()]
+        if not all(map(_whole, wanted)):
+            # ยาวจนโดนตัดกลางคำสั่ง ถ้าส่งกลับไปให้มันดูทั้งอย่างนั้น เซิร์ฟเวอร์จะอ่านไม่ออกและพังทั้งงาน
+            return Reply(text.strip(), usage, cut=any(wanted))
+        spoken: dict[str, Any] = {"content": text}
+        if thoughts:
+            spoken[THOUGHTS] = thoughts
+        if calls:
+            spoken["tool_calls"] = [
+                {
+                    "id": call["id"] or f"call_{place}",
+                    "type": "function",
+                    "function": {"name": call["name"], "arguments": call["arguments"]},
+                }
+                for place, call in calls.items()
+            ]
+        whole = plain(text, wanted).strip() or unsaid(thoughts)
+        return Reply(whole, usage, spoken if whole else {}, cut=looping)
+
+
+@cache
+def _takes_tools(name: str, base_url: str) -> bool:
+    """เซิร์ฟเวอร์นี้ให้โมเดลเรียกเครื่องมือได้ไหม ลองถามสั้นๆ ครั้งเดียว"""
+    import openai
+
+    key = os.environ.get("OPENAI_API_KEY") or "not-needed"
+    client = openai.OpenAI(base_url=base_url, api_key=key, max_retries=4, timeout=600)
+    ask = [{"role": "user", "content": "hi"}]
+    try:
+        client.chat.completions.create(model=name, messages=ask, tools=[BASH], max_tokens=1)
+    except openai.APIConnectionError as error:
+        raise ModelError(f"ต่อ {base_url} ไม่ได้: {error}") from error
+    except openai.BadRequestError:
+        return False
+    except openai.APIError as error:
+        raise _refused(error.message) from error
+    return True
+
+
+def _spoken(messages: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """บทสนทนาในแบบที่โมเดลพูดเอง ข้อความที่ตามหลังการเรียกเครื่องมือคือผลของการเรียกครั้งนั้น"""
+    calls: list[dict[str, Any]] = []
+    for message in messages:
+        if calls:
+            *others, last = calls
+            for call in others:
+                yield {
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": "(see the next result)",
+                }
+            yield {"role": "tool", "tool_call_id": last["id"], "content": message["content"]}
+            calls = []
+        elif spoken := message.get("spoken"):
+            yield {"role": message["role"], **spoken}
+            calls = spoken.get("tool_calls", [])
+        else:
+            yield _bare(message)
+
+
+def _bare(message: dict[str, Any]) -> dict[str, Any]:
+    return {"role": message["role"], "content": message["content"]}
 
 
 class Scripted:
     """โมเดลปลอมที่ตอบตามบท ใช้ในเดโมและเทสต์ pace คือวินาทีที่แกล้งคิดต่อหนึ่งตัวอักษร"""
+
+    manner = PLAIN
 
     def __init__(self, replies: Iterable[str], name: str = "บทที่เตรียมไว้", pace: float = 0) -> None:
         self.name = name
         self._replies = iter(replies)
         self._pace = pace
 
-    def ask(self, system: str, messages: list[dict[str, str]]) -> Reply:
+    def ask(self, system: str, messages: list[dict[str, Any]]) -> Reply:
         try:
             text = next(self._replies)
         except StopIteration:

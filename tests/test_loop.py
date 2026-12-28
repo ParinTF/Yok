@@ -2,7 +2,7 @@
 
 import pytest
 
-from yok.loop import Check, CommandResult, Meter, Reply, TooLong, Usage, solve
+from yok.loop import PLAIN, Check, CommandResult, Meter, Reply, Share, TooLong, Usage, solve
 
 FREE = Usage()
 
@@ -11,6 +11,7 @@ class Recorded:
     """โมเดลปลอมที่ตอบตามบทและจำว่าเราส่งอะไรให้บ้าง"""
 
     name = "fake"
+    manner = PLAIN
 
     def __init__(self, *replies, usage=FREE):
         self.replies = list(replies)
@@ -111,6 +112,23 @@ def test_stops_at_the_token_budget():
     assert meter.used == Usage(input=120, cache_read=150, output=30)
 
 
+def test_someone_with_a_small_share_is_told_to_wrap_up():
+    model = Recorded(*[bash("a")] * 9, usage=Usage(input=99, output=10))
+    whole = Meter(10_000)
+    outcome = solve(
+        "งาน",
+        model,
+        lambda script: CommandResult(0, ""),
+        lambda text: Check(False, ""),
+        system="sys",
+        meter=Share(whole, written=30),
+    )
+    assert (outcome.reason, outcome.steps) == ("token_budget", 3)
+    told = [message["content"] for message in model.seen[-1] if message["role"] == "user"]
+    assert ["Time is nearly up" in text for text in told] == [False, False, True]
+    assert whole.used.output == 30 and not whole.empty  # ที่เหลือของงานยังทำต่อได้
+
+
 def test_verify_can_read_what_the_model_said():
     _, _, claims, _ = play(Recorded("TEST: pytest\nTASK_DONE"))
     assert claims == ["TEST: pytest\nTASK_DONE"]
@@ -140,7 +158,7 @@ def test_empty_reply_is_not_sent_back_empty():
     # API ปฏิเสธข้อความว่าง ถ้าส่งกลับไปตรงๆ งานจะล่มทั้งงาน
     model = Recorded("", "TASK_DONE")
     play(model)
-    assert model.seen[1][1] == {"role": "assistant", "content": "(empty reply)"}
+    assert model.seen[1][1]["content"] == "(empty reply)"
 
 
 def test_roles_alternate():

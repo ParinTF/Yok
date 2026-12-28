@@ -2,13 +2,14 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 
 import pytest
 
-from yok import cli, demo, github
-from yok.models import Scripted
+from yok import cli, demo, github, models
+from yok.models import ModelError, Scripted
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="gh ปลอมเป็นสคริปต์ที่ Windows เรียกตรงๆ ไม่ได้"
@@ -20,21 +21,39 @@ args, home = sys.argv[1:], os.environ["FAKE_GH"]
 with open(home + "/calls.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps(args) + "\\n")
 issues = json.load(open(home + "/issues.json", encoding="utf-8"))
+comments = json.load(open(home + "/comments.json", encoding="utf-8"))
 if args[:2] == ["issue", "view"]:
-    print(json.dumps(issues[args[2]]))
+    issue = issues[args[2]]
+    print(json.dumps({{**issue, "labels": [{{"name": name}} for name in issue.get("labels", [])]}}))
 elif args[:2] == ["issue", "list"]:
     label = args[args.index("--label") + 1]
     print(json.dumps([{{"number": int(n)}} for n, i in issues.items() if label in i["labels"]]))
 elif args[:2] == ["repo", "clone"]:
-    subprocess.run(["git", "clone", "-q", home + "/remote.git", args[3]], check=True)
+    git = ["git", "clone", "-q", *args[args.index("--") + 1:], "file://" + home + "/remote.git"]
+    subprocess.run([*git, args[3]], check=True)
+elif args[:2] == ["repo", "view"]:
+    print("main")
 elif args[:2] == ["issue", "comment"]:
-    pass
+    comments.append(args[-1])
+    print(f"https://github.com/me/shop/issues/{{args[2]}}#issuecomment-{{len(comments)}}")
+elif args[0] == "api" and "matching-refs" in args[1]:
+    find = ["git", "for-each-ref", "--format=%(refname)", "refs/" + args[1].split("refs/")[1] + "*"]
+    refs = subprocess.run(find, cwd=home + "/remote.git", capture_output=True, text=True).stdout
+    print(json.dumps([{{"ref": ref}} for ref in refs.split()]))
+elif args[:3] == ["api", "--method", "PATCH"]:
+    comments[int(args[3].split("/")[-1]) - 1] = args[-1].removeprefix("body=")
+elif args[0] == "api":
+    print(comments[int(args[1].split("/")[-1]) - 1])
+elif args[:2] == ["pr", "list"]:
+    state = args[args.index("--state") + 1]
+    print(open(home + "/" + state).read() if os.path.exists(home + "/" + state) else "[]")
 elif args[:2] == ["pr", "create"]:
     if os.path.exists(home + "/no-pr"):
         sys.exit("GitHub Actions is not permitted to create or approve pull requests")
     print("https://github.com/me/shop/pull/7")
 else:
     sys.exit("unknown: " + " ".join(args))
+json.dump(comments, open(home + "/comments.json", "w", encoding="utf-8"))
 """
 
 FIXED = "```bash\nsed -i 's/qty > BULK/qty >= BULK/' shop/pricing.py\n```"
@@ -58,6 +77,7 @@ def hub(tmp_path, shop, monkeypatch):
         "13": {"title": "อยากได้โหมดมืด", "body": "", "labels": []},
     }
     (home / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+    (home / "comments.json").write_text("[]", encoding="utf-8")
 
     git("init", "-q", "-b", "main", cwd=shop)
     git("add", "-A", cwd=shop)
@@ -66,6 +86,18 @@ def hub(tmp_path, shop, monkeypatch):
     monkeypatch.setenv("FAKE_GH", str(home))
     monkeypatch.setenv("PATH", f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}")
     return home
+
+
+def told(hub):
+    """ข้อความทั้งหมดใน issue ตามที่เห็นตอนนี้"""
+    return json.loads((hub / "comments.json").read_text(encoding="utf-8"))
+
+
+def branches(hub):
+    names = git(
+        "for-each-ref", "--format=%(refname:short)", "refs/heads/yok", cwd=hub / "remote.git"
+    )
+    return names.split()
 
 
 def calls(hub, *prefix):
@@ -111,13 +143,29 @@ def test_issue_becomes_a_pull_request(image, hub, tmp_path, monkeypatch):
     assert "yok (AI)" in git("log", "-1", "--format=%an", branch, cwd=remote)
 
 
-FORM = "### โฟลเดอร์\n\nparts/shop\n\n### อาการ\n\nลูกค้าโทรมาบ่น\n"
+FORM = """### อยากให้ทำอะไร
+
+แก้ของที่พัง
+
+### โฟลเดอร์
+
+parts/shop
+
+### เล่าให้ฟัง
+
+ลูกค้าโทรมาบ่น
+"""
 
 
 def test_an_issue_can_point_at_a_folder_and_drop_the_form_headings(tmp_path):
     issue = github.Issue("me/shop", 1, "yok: ส่วนลดหาย", FORM)
     assert issue.text == "ส่วนลดหาย\n\nลูกค้าโทรมาบ่น" and issue.fix_title == "แก้ #1: ส่วนลดหาย"
     assert github.Issue("me/shop", 2, "yok:", FORM).fix_title == "แก้ #2: ลูกค้าโทรมาบ่น"
+    wish = github.Issue("me/shop", 3, "yok:", FORM.replace("แก้ของที่พัง", "เพิ่มของใหม่"))
+    assert (issue.new, wish.new, wish.fix_title) == (False, True, "เพิ่ม #3: ลูกค้าโทรมาบ่น")
+    # repo ที่ไม่มีแบบฟอร์มใช้ป้ายที่ GitHub มีให้อยู่แล้ว
+    assert github.Issue("me/shop", 4, "คูปอง", "", labels=("yok", "enhancement")).new
+    assert not github.Issue("me/shop", 4, "คูปอง", "", labels=("yok",)).new
     (tmp_path / "parts" / "shop").mkdir(parents=True)
     assert issue.place(tmp_path) == tmp_path / "parts" / "shop"
     assert github.Issue("me/shop", 1, "x", "").place(tmp_path) == tmp_path
@@ -164,6 +212,195 @@ def test_a_stop_is_told_in_the_issue_too(hub, tmp_path, monkeypatch):
     out = ["--out", str(tmp_path / "runs")]
     assert cli.main(["issue", "me/shop#12", "--yes", "--comment", *out]) == 130
     assert calls(hub, "issue", "comment")[-1][-1].startswith("หยุดก่อนจะทำเสร็จ")
+
+
+def reply(body, who="OWNER"):
+    return {"body": body, "authorAssociation": who}
+
+
+def test_a_reply_carries_on_from_the_earlier_branch(image, hub, tmp_path, monkeypatch):
+    out = ["--yes", "--comment", "--out", str(tmp_path / "runs")]
+    play(monkeypatch, [FIXED, "แก้แล้ว\n\nTASK_DONE"])
+    assert cli.main(["issue", "me/shop#12", *out]) == 0
+    first = branches(hub)[0]
+
+    said = [reply("ฉันก็เจอ", "NONE"), reply(told(hub)[-1]), reply("ขอบคุณ\r\nแต่ 20 ชิ้นต้องลด 20%")]
+    issue = {"title": demo.BUG, "body": "", "labels": ["yok"], "comments": said}
+    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    seen = github.read("me/shop", 12)
+    assert (seen.branch, seen.fix_title) == (first, "แก้ #12: ขอบคุณ")
+    assert seen.text.startswith(demo.BUG) and seen.text.endswith("แต่ 20 ชิ้นต้องลด 20%")
+    assert "ฉันก็เจอ" not in seen.text and "\r" not in seen.text
+
+    test = "tests/test_twenty.py"
+    more = (
+        f"```bash\ncat > {test} <<'END'\nimport unittest\nfrom shop.pricing import subtotal\n"
+        "class T(unittest.TestCase):\n    def test_it(self):\n"
+        "        self.assertEqual(subtotal(100, 20), 1600)\nEND\n```"
+    )
+    ready = "ลด 20%\nTEST: python -m unittest tests.test_twenty -q\nSUITE: none\nTASK_DONE"
+    rule = (
+        "```bash\nsed -i 's/1 - BULK_DISCOUNT/1 - (0.2 if qty >= 20 else BULK_DISCOUNT)/' "
+        "shop/pricing.py\n```"
+    )
+    scripts = {"tester": [more, ready], "fixer-1": [rule, "เพิ่มแล้ว\nTASK_DONE"]}
+    monkeypatch.setattr(cli, "_model_for", lambda args: lambda actor: Scripted(scripts[actor]))
+    (hub / "open").write_text('[{"url": "https://github.com/me/shop/pull/7"}]')
+    assert cli.main(["issue", "me/shop#12", *out]) == 0
+    # ทำต่อใน branch เดิม PR เดิมจึงได้ของใหม่ไปเอง
+    assert branches(hub) == [first]
+    assert len(git("log", "--oneline", f"main..{first}", cwd=hub / "remote.git").splitlines()) == 2
+    assert len(calls(hub, "pr", "create")) == 1 and "pull/7" in told(hub)[-1]
+
+    (hub / "merged").write_text('[{"number": 7}]')  # รวมเข้าไปแล้ว เริ่มใหม่จากของปัจจุบัน
+    assert github.read("me/shop", 12).branch == ""
+
+
+NINE = "```bash\nsed -i 's/qty > BULK_QTY/qty > 8/' shop/pricing.py\n```"
+
+
+def test_several_machines_work_on_one_issue(image, hub, tmp_path, monkeypatch):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(github.Board, "EVERY", 0)
+    assert cli.main(["issue", "me/shop#12", "--board", "2"]) == 0
+    assert output.read_text(encoding="utf-8") == "teams=[1, 2]\nboard=1\n"
+    assert told(hub)[0].count("กำลังเปิดเครื่อง") == 2
+
+    review = [
+        "```bash\ncat > test_review_2_1.py <<'END'\nimport unittest\n"
+        "from shop.pricing import subtotal\nclass T(unittest.TestCase):\n"
+        "    def test_it(self):\n        self.assertEqual(subtotal(100, 9), 900)\nEND\n```",
+        "WHY: 9 ชิ้นไม่ควรลด\nTEST: python -m unittest test_review_2_1 -q\nTASK_DONE",
+    ]
+    for team, fixer, critic in ((1, [NINE], ["TEST: none\nTASK_DONE"]), (2, [NINE, FIXED], review)):
+        fixer = [fixer[0], "แก้แล้ว\nTASK_DONE", *fixer[1:], f"ทีม {team} แก้แล้ว\nTASK_DONE"]
+        if team == 2:
+            fixer[2] = "```bash\nsed -i 's/qty > 8/qty >= BULK_QTY/' shop/pricing.py\n```"
+        scripts = {
+            "tester": demo.SCRIPT["tester"],
+            f"fixer-{team}": fixer,
+            f"critic-{team}": [*critic, "TEST: none\nTASK_DONE"],
+        }
+        cast = {actor: Scripted(lines) for actor, lines in scripts.items()}
+        monkeypatch.setattr(cli, "_model_for", lambda args, cast=cast: cast.__getitem__)
+        out = ["--out", str(tmp_path / "teams" / f"team-{team}")]
+        command = ["issue", "me/shop#12", "--team", str(team), "--progress", "1", "--critic", *out]
+        assert cli.main(command) == 0
+        assert f"| {team} | เสร็จแล้ว ขั้นที่ " in told(hub)[0]
+    assert branches(hub) == [] and calls(hub, "pr") == []  # แต่ละทีมยังไม่ส่งอะไร
+
+    out = ["--out", str(tmp_path / "runs"), "--comment"]
+    assert cli.main(["issue", "me/shop#12", "--judge", str(tmp_path / "teams"), *out]) == 0
+    assert len(told(hub)) == 2 and "ทีม 2 แก้แล้ว" in told(hub)[1]
+    assert "## มั่นใจ" in told(hub)[1] and "ทีมที่ 2 (เลือก)" in told(hub)[1]
+    changed = git("show", "--stat", "--format=", branches(hub)[0], cwd=hub / "remote.git")
+    assert "test_review_2_1.py" in changed and "shop/pricing.py" in changed
+
+
+def test_nobody_waits_for_the_slowest_team(image, hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(github.Board, "EVERY", 0)
+    monkeypatch.setattr(github.Board, "LOOK", 0.5)
+    monkeypatch.setattr(models, "_takes_tools", lambda *_: True)
+    assert cli.main(["issue", "me/shop#12", "--board", "3"]) == 0
+    fresh = told(hub)[0]
+
+    def another_is_done():
+        words = "| 1 | เสร็จแล้ว ขั้นที่ 9 ผ่านไป 9 นาที"
+        board = told(hub)[0].replace("| 1 | กำลังเปิดเครื่อง", words)
+        (hub / "comments.json").write_text(json.dumps([board]), encoding="utf-8")
+
+    def team(enough, slow=None, model=None):
+        folder = tmp_path / f"{enough}-{slow}"
+        cast = {
+            "tester": Scripted(demo.SCRIPT["tester"]),
+            "fixer-3": Scripted([FIXED, "แก้แล้ว\nTASK_DONE"]),
+            "critic-3": Scripted(["TEST: none\nTASK_DONE"]),
+        }
+        monkeypatch.setattr(cli, "_model_for", lambda args: {**cast, slow: model}.__getitem__)
+        options = ["--team", "3", "--progress", "1", "--enough", str(enough), "--out", str(folder)]
+        assert cli.main(["issue", "me/shop#12", *options]) == 0
+        (trace,) = folder.glob("*/trace.jsonl")
+        return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+    another_is_done()
+    assert team(2)[-1]["event"] == "finish" and "| 3 | เสร็จแล้ว" in told(hub)[0]
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # รับคำขอแล้วไม่ตอบ เหมือนโมเดลที่คิดนาน
+        thinking = models.load("qwen4", f"http://127.0.0.1:{silent.getsockname()[1]}/v1")
+
+        class Slow(Scripted):
+            def ask(self, system, messages):
+                another_is_done()
+                return thinking.ask(system, messages)
+
+        for slow in ("tester", "fixer-3"):
+            (hub / "comments.json").write_text(json.dumps([fresh]), encoding="utf-8")
+            stopped = team(1, slow, Slow([]))
+            assert stopped[-1]["message"] == "อีก 1 ทีมเสร็จแล้ว ไม่ต้องรอทีมนี้"
+            assert "| 3 | ใช้เท่าที่ทำไว้" in told(hub)[0]
+            assert any(event["event"] == "proof" for event in stopped) is (slow == "fixer-3")
+
+
+def test_teams_agree_on_names_before_they_build(image, hub, tmp_path, monkeypatch):
+    body = "### อยากให้ทำอะไร\n\nเพิ่มของใหม่\n\n### เล่าให้ฟัง\n\nอยากได้คูปอง"
+    issue = {"title": "yok: ", "body": body, "labels": ["yok"]}
+    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    name = "shop/coupons.py pay(total, code) คืนยอดหลังลด"
+    # ชื่อของเทสต์ไม่นับ แต่ละทีมต้องเขียนเทสต์เอง
+    theirs = "NAME: tests/test_coupons.py class CouponTest"
+    replies = [f"ใช้คูปองได้\n{theirs}", f"ใช้คูปองได้\nNAME: `{name}`\n{theirs}\nTASK_DONE"]
+    plan = Scripted(replies)
+    monkeypatch.setattr(cli, "_model_for", lambda args: lambda actor: plan)
+    out = ["--out", str(tmp_path / "runs")]
+    assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
+    assert "ใช้คูปองได้" in told(hub)[0] and github.agreed(github.read("me/shop", 12), "1") == [name]
+
+    # บรรทัดที่คนอ่านไม่ออกไม่ต้องเอามาให้ดู ใส่ชื่อจริงแทนคำว่า NAME ก็ได้ ตกลงกันไม่ได้เลยก็ยังไปต่อ
+    lines = f"ใช้คูปองได้\nดู仓库แล้ว\n- `pay: {name}`"
+    for given, names in ((lines, [name]), (f"You can\nNAME: {name}", [name]), ("ls", [])):
+        plan = Scripted([f"{given}\nTASK_DONE", *["ยังคิดไม่ออก"] * 8])
+        assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
+        board = told(hub)[-1]
+        assert github.agreed(github.read("me/shop", 12), str(len(told(hub)))) == names
+        assert "| 2 | กำลังเปิดเครื่อง |" in board and "仓库" not in board and "You can" not in board
+        assert ("ใช้คูปองได้" in board) is (given == lines)
+
+    asked = []
+
+    class Silent(Scripted):
+        def ask(self, system, messages):
+            asked.append(messages[0]["content"])
+            raise ModelError("พอแล้ว")
+
+    monkeypatch.setattr(cli, "_model_for", lambda args: lambda actor: Silent([]))
+    assert cli.main(["issue", "me/shop#12", "--team", "1", "--progress", "1", *out]) == 2
+    assert "อยากได้คูปอง" in asked[0] and f"- {name}" in asked[0]
+    assert "| 1 | หยุดกลางทาง" in told(hub)[0]
+
+
+def test_a_plan_that_fails_is_told_and_thanks_start_nothing(image, hub, tmp_path, monkeypatch):
+    issue = {"title": "คูปอง", "body": "", "labels": ["yok", "enhancement"]}
+    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    monkeypatch.setattr(cli, "_model_for", lambda args: lambda actor: Scripted([]))
+    out = ["--out", str(tmp_path / "runs")]
+    assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 2
+    assert "ยังไม่ได้เริ่ม" in told(hub)[0] and "บทของโมเดลปลอมหมดแล้ว" in told(hub)[0]
+
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    for words, polite in {
+        "ขอบคุณมากครับ 🙏": True,
+        "Thanks!": True,
+        "โอเคค่ะ": True,
+        "ขอบคุณ แต่ 20 ชิ้นต้องลด 20%": False,
+        "ok but round it up": False,
+    }.items():
+        assert github.Issue("me/shop", 12, "x", "", ("ก่อนหน้านี้", words)).thanks is polite, words
+    issue["comments"] = [reply("ขอบคุณครับ")]
+    (hub / "issues.json").write_text(json.dumps({"12": issue}), encoding="utf-8")
+    assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
+    assert output.read_text(encoding="utf-8") == "teams=[]\nboard=\n" and len(told(hub)) == 1
 
 
 def test_never_pushes_changes_to_workflows(image, hub, tmp_path, monkeypatch, capsys):

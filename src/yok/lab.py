@@ -46,7 +46,7 @@ class Lab:
         self.network = network
         self.allowed = tuple(allowed)  # ที่อยู่ในเน็ตที่ไปได้ แม้ network จะปิดอยู่
         self.step_timeout = step_timeout
-        self._files = files
+        self.files = files
         self._image = image
         self._extras = {  # ไฟล์นอก repo ที่ทุกคอนเทนเนอร์ต้องมี
             APPLY_PATCH: (Path(__file__).parent / "apply_patch.py").read_bytes(),
@@ -66,7 +66,7 @@ class Lab:
         if self._closed:
             raise SandboxError("งานนี้ปิดไปแล้ว")
         return Sandbox(
-            self._files,
+            self.files,
             self._image,
             patches=patches,
             extras={**self._extras, **(extras or {})},

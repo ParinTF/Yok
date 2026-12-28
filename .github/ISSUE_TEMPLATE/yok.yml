@@ -1,20 +1,30 @@
-name: ให้ AI แก้บั๊ก
-description: เล่าอาการ แล้ว yok จะเขียนเทสต์ แก้ และตอบใน issue นี้พร้อมลิงก์ให้ตรวจ
+name: สั่ง AI
+description: แจ้งบั๊กหรือขอของใหม่ แล้วรอคำตอบใน issue นี้
 title: "yok: "
 body:
+  - type: dropdown
+    id: wish
+    attributes:
+      label: อยากให้ทำอะไร
+      options:
+        - แก้ของที่พัง
+        - เพิ่มของใหม่
+      default: 0
+    validations:
+      required: true
   - type: input
     id: folder
     attributes:
       label: โฟลเดอร์
-      description: โค้ดที่มีบั๊กอยู่ตรงไหนของ repo
+      description: โค้ดอยู่ตรงไหนของ repo
       value: examples/buggy-shop
     validations:
       required: true
   - type: textarea
     id: bug
     attributes:
-      label: อาการ
-      description: ทำอะไร ได้อะไร และควรได้อะไร ใส่ตัวเลขจริงถ้ามี
+      label: เล่าให้ฟัง
+      description: ถ้าพัง ทำอะไร ได้อะไร และควรได้อะไร ถ้าอยากได้ของใหม่ ใช้ยังไงและต้องได้ผลยังไง ใส่ตัวเลขจริงถ้ามี
       placeholder: เช่น ซื้อครบ 10 ชิ้นแล้วไม่ได้ส่วนลด 10%
     validations:
       required: true

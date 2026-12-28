@@ -9,14 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from test_teams import checks, script
 from yok import demo, exam
 from yok.cli import main
 from yok.models import ModelError, Scripted
 from yok.session import JobError
 
 TASKS = exam.tasks()
-PYTHON = [task for task in TASKS if task.kind == "bug" and "unittest" in task.hidden]
-CSHARP = [task for task in TASKS if task.hidden == "dotnet test"]
+PYTHON = [task for task in TASKS if "unittest" in task.hidden]
+OTHERS = [task for task in TASKS if task not in PYTHON and task.kind != "upgrade"]
 
 
 def quiet(event):
@@ -39,23 +40,26 @@ def test_hidden_tests_fail_until_the_bug_is_really_fixed(task, tmp_path):
     assert passes(repo, *hidden) and passes(repo, "-m", "unittest")
 
 
-@pytest.mark.skipif(not os.environ.get("YOK_ONLINE"), reason="ต้องโหลด xUnit เปิดด้วย YOK_ONLINE=1")
-@pytest.mark.parametrize("task", CSHARP, ids=lambda task: task.name)
-def test_hidden_csharp_tests_do_the_same(task, tmp_path):
+@pytest.mark.skipif(
+    not os.environ.get("YOK_ONLINE"), reason="ต้องโหลดเครื่องของแต่ละภาษา เปิดด้วย YOK_ONLINE=1"
+)
+@pytest.mark.parametrize("task", OTHERS, ids=lambda task: task.name)
+def test_hidden_tests_of_other_languages_do_the_same(task, tmp_path):
     repo = shutil.copytree(
         task.repo, tmp_path / "repo", ignore=shutil.ignore_patterns("bin", "obj")
     )
-    assert exam._passes(replace(task, files={}), repo, b"")
+    visible = task.hidden.replace(" hidden.test.ts", "")
+    assert exam._passes(replace(task, files={}, hidden=visible), repo, b"")
     assert not exam._passes(task, repo, b"")
     shutil.copytree(demo.TASKS / task.name / "fixed", repo, dirs_exist_ok=True)
     assert exam._passes(task, repo, b"")
 
 
 def test_every_task_can_be_read():
-    assert {task.kind for task in TASKS} == {"bug", "upgrade"}
+    assert {task.kind for task in TASKS} == {"bug", "add", "upgrade"}
     for task in TASKS:
         assert task.repo.is_dir(), task.name
-        assert bool(task.ask) == bool(task.files) == (task.kind == "bug"), task.name
+        assert bool(task.ask) == bool(task.files) == (task.kind != "upgrade"), task.name
         assert task.database is None or task.database.is_file()
     assert [task.name for task in exam.tasks(["vat", "cart"])] == ["vat", "cart"]
     with pytest.raises(JobError, match="ไม่มีข้อ nothing"):
@@ -88,6 +92,24 @@ def test_marks_say_what_really_happened(image, tmp_path, fixer, expected):
     actors = {actor: Scripted(replies) for actor, replies in scripts.items()}
     mark = exam.sit(task, actors.__getitem__, 0, tmp_path, quiet, max_steps=4)
     assert (mark.first, mark.final, mark.claims) == expected
+
+
+def test_marks_also_say_how_sure_several_teams_were(image, tmp_path):
+    (task,) = exam.tasks(["discount"])
+    casts = []
+    for number, fixer in enumerate([SLOPPY, RIGHT], start=1):
+        tests = checks(f"test_{number}", (10, 900), *([(9, 900)] if number == 2 else []))
+        casts.append(script(tests, fixer, number))
+    turn, actors = iter(casts), {}
+
+    def model_for(actor):
+        if actor == "tester":
+            actors.update({name: Scripted(replies) for name, replies in next(turn).items()})
+        return actors[actor]
+
+    mark = exam.sit(task, model_for, 0, tmp_path, quiet, crowd=(2, 1))
+    assert (mark.first, mark.final, mark.sure) == ("wrong", "right", True)
+    assert "บอกว่ามั่นใจ 1 ข้อ ในนั้นถูกจริง 1 ข้อ" in exam.summary([mark])
 
 
 def test_a_test_nobody_could_write_counts_as_giving_up(image, tmp_path):

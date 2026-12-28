@@ -2,22 +2,30 @@
 
 ข้อความใน issue มาจากใครก็ได้ จึงถือว่าเชื่อไม่ได้ มันถูกส่งให้ AI ที่อยู่ใน
 คอนเทนเนอร์ซึ่งไม่มีเน็ตและไม่มีรหัสผ่านอะไร และทุกอย่างที่แก้ต้องรอคนกดรับใน PR
+ส่วนข้อความที่ตอบต่อท้าย อ่านเฉพาะของคนที่มีสิทธิ์ใน repo
 """
 
 from __future__ import annotations
 
+import _thread
 import json
 import os
 import re
+import signal
 import subprocess
+import sys
 import tempfile
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
+from .report import DONE
 from .session import apply
 
 ISSUE = re.compile(r"^(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\d+)/?$")
@@ -26,14 +34,43 @@ ISSUE = re.compile(r"^(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/issues/)(\
 FORBIDDEN = ".github/"
 
 MOST_LINES = 120  # patch ที่ยาวกว่านี้ไปอ่านในหน้าเทียบของ GitHub ดีกว่า
+WAKE = signal.SIGBREAK if sys.platform == "win32" else signal.SIGUSR1
 
 
 class GitHubError(RuntimeError):
     """คุยกับ GitHub ไม่สำเร็จ"""
 
 
-# ช่องในแบบฟอร์มของ issue ที่บอกว่าโค้ดอยู่โฟลเดอร์ไหนของ repo
+class Enough(BaseException):
+    """ทีมอื่นเสร็จมากพอแล้ว คนไม่ต้องรอทีมที่ช้าที่สุด
+
+    ไม่ใช่ Exception เพราะเกิดตอนไหนก็ได้ และ library ที่คุยกับโมเดลจับ Exception ทุกอย่างไว้ลองใหม่เอง
+    """
+
+
+# ช่องในแบบฟอร์มของ issue
 FOLDER = re.compile(r"^### (?:โฟลเดอร์|Folder)[ \t]*\n+(.+)\n*", re.MULTILINE)
+WISH = re.compile(r"^### (?:อยากให้ทำอะไร|What to do)[ \t]*\n+(.+)\n*", re.MULTILINE)
+NEW = re.compile(r"ของใหม่|something new", re.IGNORECASE)
+
+MINE = "<!-- yok -->"  # ท้ายทุกข้อความของ yok จะได้ไม่อ่านคำตอบของตัวเองเป็นคำสั่ง
+QUIET = "@\u200b"  # เห็นเป็น @ ธรรมดา แต่ GitHub ไม่นับว่าเรียกใคร
+# คำตอบที่มีแค่คำขอบคุณ ไม่ได้ขอให้ทำอะไรต่อ
+THANKS = re.compile(
+    r"^(?:(?:ขอบ(?:คุณ|ใจ)|โอเค|เยี่ยม|ดีมาก|สุดยอด|thank(?: you|s)?|ok(?:ay)?|great|nice|lgtm"
+    r"|มาก|ๆ|เลย|นะ|ครับ|คับ|ค่ะ|คะ|จ้า|จ้ะ|very much|so much)[\W_]*)+$",
+    re.IGNORECASE,
+)
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+AGREED = "ชื่อที่ทุกทีมใช้เหมือนกัน"
+
+FOLLOW_UP = """\
+{first}
+
+That was done earlier, and the code in this repository already has it. Now they write:
+
+{last}"""
 
 
 @dataclass(frozen=True)
@@ -42,17 +79,34 @@ class Issue:
     number: int
     title: str
     body: str
+    replies: tuple[str, ...] = ()  # สิ่งที่คนมีสิทธิ์ตอบต่อท้าย เก่าสุดก่อน
+    branch: str = ""  # branch ที่ yok เคยทำไว้ให้ issue นี้ และยังไม่ได้รวมเข้าไป
+    labels: tuple[str, ...] = ()
 
     @property
     def text(self) -> str:
         """สิ่งที่คนเล่า ไม่รวมส่วนที่เขียนไว้บอกโปรแกรม"""
         title = re.sub(r"^yok:\s*", "", self.title, flags=re.IGNORECASE)
-        body = re.sub(r"^### .*$", "", FOLDER.sub("", self.body), flags=re.MULTILINE)
-        return f"{title}\n\n{body.strip()}".strip()
+        body = WISH.sub("", FOLDER.sub("", self.body))
+        said = f"{title}\n\n{re.sub(r'^### .*$', '', body, flags=re.MULTILINE).strip()}".strip()
+        *before, last = [said, *self.replies]
+        return FOLLOW_UP.format(first="\n\n".join(before), last=last) if before else last
+
+    @property
+    def thanks(self) -> bool:
+        """คนแค่ขอบคุณ ไม่ต้องเปิดเครื่องมาทำอะไร"""
+        return bool(self.replies and THANKS.match(self.replies[-1].strip()))
 
     @property
     def fix_title(self) -> str:
-        return f"แก้ #{self.number}: {(self.text or self.title).splitlines()[0]}"[:100]
+        told = self.replies[-1] if self.replies else self.text or self.title
+        return f"{'เพิ่ม' if self.new else 'แก้'} #{self.number}: {told.splitlines()[0]}"[:100]
+
+    @property
+    def new(self) -> bool:
+        """ขอของใหม่ ไม่ได้แจ้งว่ามีอะไรพัง ดูจากแบบฟอร์ม หรือป้ายที่ GitHub มีให้ทุก repo"""
+        found = WISH.search(self.body)
+        return bool(NEW.search(found[1])) if found else "enhancement" in self.labels
 
     def place(self, checkout: Path) -> Path:
         """โฟลเดอร์ที่ issue นี้พูดถึง"""
@@ -87,24 +141,180 @@ def parse(text: str) -> tuple[str, int]:
 
 
 def read(repo: str, number: int) -> Issue:
-    data = json.loads(_gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-    # สิ่งที่พิมพ์บนหน้าเว็บของ GitHub อาจขึ้นบรรทัดใหม่แบบ Windows
-    return Issue(repo, number, data["title"], data["body"].replace("\r\n", "\n"))
+    fields = "title,body,comments,labels"
+    data = json.loads(_gh("issue", "view", str(number), "--repo", repo, "--json", fields))
+    replies = [
+        _plain(comment["body"])
+        for comment in data.get("comments", [])
+        if comment["authorAssociation"] in TRUSTED and MINE not in comment["body"]
+    ]
+    branch = _earlier(repo, number) if replies else ""
+    labels = tuple(label["name"] for label in data.get("labels", []))
+    return Issue(repo, number, data["title"], _plain(data["body"]), tuple(replies), branch, labels)
 
 
-def comment(issue: Issue, text: str) -> None:
-    """ตอบใน issue ให้คนที่รออยู่เห็น"""
+def _plain(text: str) -> str:
+    """สิ่งที่พิมพ์บนหน้าเว็บของ GitHub อาจขึ้นบรรทัดใหม่แบบ Windows"""
+    return text.replace("\r\n", "\n")
+
+
+def _earlier(repo: str, number: int) -> str:
+    """branch ล่าสุดที่ yok ทำไว้ให้ issue นี้ ถ้ารวมเข้าไปแล้วก็เริ่มจากของปัจจุบันได้เลย"""
+    refs = json.loads(_gh("api", f"repos/{repo}/git/matching-refs/heads/yok/issue-{number}-"))
+    names = sorted(ref["ref"].removeprefix("refs/heads/") for ref in refs)
+    if not names:
+        return ""
+    merged = ["--head", names[-1], "--state", "merged", "--json", "number"]
+    return "" if json.loads(_gh("pr", "list", "--repo", repo, *merged)) else names[-1]
+
+
+def comment(issue: Issue, text: str) -> str:
+    """ตอบใน issue ให้คนที่รออยู่เห็น คืนเลขของข้อความ"""
     where = [str(issue.number), "--repo", issue.repo]
     if run := os.environ.get("GITHUB_RUN_ID"):  # กำลังรันบน GitHub Actions
         text += f"\n\n[ดูทุกขั้นที่ทำ](https://github.com/{issue.repo}/actions/runs/{run})"
-    _gh("issue", "comment", *where, "--body", _quiet(text))
+    link = _gh("issue", "comment", *where, "--body", f"{_quiet(text)}\n\n{MINE}")
+    return link.rpartition("-")[2]
+
+
+def open_board(issue: Issue, count: int, plan: str = "", names: Sequence[str] = ()) -> str:
+    """ข้อความเดียวที่ทุกทีมใช้บอกว่าถึงไหนแล้ว และใช้ดูชื่อที่ตกลงกัน คืนเลขของข้อความ"""
+    lead = f"รับเรื่องแล้ว ให้ {count} ทีมทำแยกกันโดยไม่เห็นกัน แล้วจะเอาเทสต์ของทุกทีมมาสอบไขว้"
+    rows = "\n".join(f"| {number} | กำลังเปิดเครื่อง |" for number in range(1, count + 1))
+    parts = [lead, f"| ทีม | ตอนนี้ |\n|---|---|\n{rows}"]
+    if plan:
+        parts.append(f"สิ่งที่จะได้\n\n{plan}")
+    if names:
+        listed = "\n".join(f"- `{name}`" for name in names)
+        parts += [f"{AGREED}\n\n{listed}", "ถ้าไม่ตรงใจ ตอบในนี้ได้เลย"]
+    return comment(issue, "\n\n".join(parts))
+
+
+def agreed(issue: Issue, board: str) -> list[str]:
+    """ชื่อที่ตกลงกันไว้ในข้อความบอกความคืบหน้า"""
+    body = _gh("api", f"repos/{issue.repo}/issues/comments/{board}", "--jq", ".body")
+    body = body.replace(QUIET, "@")
+    return re.findall(r"^- `(.+)`$", body.partition(AGREED)[2], re.MULTILINE)
+
+
+class Board:
+    """บอกความคืบหน้าของทีมหนึ่งในข้อความที่ทุกทีมใช้ร่วมกัน และหยุดเมื่อทีมอื่นเสร็จพอแล้ว"""
+
+    # วินาที GitHub จำกัดจำนวนครั้งที่เรียกได้ต่อชั่วโมง
+    EVERY = 180  # บอกความคืบหน้า
+    LOOK = 60  # ดูว่าทีมอื่นเสร็จหรือยัง
+
+    FINISHED = "เสร็จแล้ว"
+    WORDS = {
+        "proof": "เขียนเทสต์แล้ว",
+        "claim": "กำลังตรวจในสำเนาสะอาด",
+        "passed": "แก้ผ่านแล้ว ตัวจับผิดกำลังหาที่ผิด",
+        "caught": "โดนจับผิด กำลังแก้ใหม่",
+        "appeal": "คนแก้เถียงว่าเทสต์ผิด",
+        "cleared": "ตัวจับผิดหาที่ผิดไม่เจอ",
+    }
+
+    def __init__(self, repo: str, number: str, team: int, enough: int = 0) -> None:
+        self._place = f"repos/{repo}/issues/comments/{number}"
+        self._team = team
+        self._enough = enough  # ทีมอื่นต้องเสร็จกี่ทีมถึงจะไม่ต้องรอทีมนี้ 0 คือรอเสมอ
+        self._over = False
+        self._words = ""
+        self._steps = 0
+        self._told: tuple[str, float] = ("", 0)
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        """รับทุกเหตุการณ์ของทีม แล้วเลือกบอกเฉพาะที่คนรออยากรู้"""
+        kind, actor = event["event"], event["actor"]
+        self._steps += kind == "reply"
+        if kind == "begin" and actor == "tester":
+            self._words = "กำลังอ่านโค้ดและเขียนเทสต์"
+        elif kind == "begin" and actor.startswith("fixer"):
+            self._words = "กำลังแก้"
+        elif kind == "finish":
+            self._words = self.FINISHED if event["solved"] else "ยังแก้ไม่ได้"
+        elif kind == "error":
+            self._words = "ใช้เท่าที่ทำไว้" if self._over else "หยุดกลางทาง"
+        else:
+            self._words = self.WORDS.get(kind, self._words)
+        minutes = round(event["t"] / 60)
+        words = f"{self._words} ขั้นที่ {self._steps} ผ่านไป {minutes} นาที"
+        changed = self._words != self._told[0]
+        if changed or (kind == "reply" and time.monotonic() - self._told[1] > self.EVERY):
+            self._told = self._words, time.monotonic()
+            self.tell(words, certain=kind in ("finish", "error"))
+        self._over = self._over or kind in ("finish", "error")
+
+    @contextmanager
+    def waiting(self) -> Iterator[None]:
+        """หยุดงานข้างในด้วย Enough เมื่อทีมอื่นเสร็จพอแล้ว ต้องเรียกจาก thread หลัก
+
+        ดูจากอีก thread เพราะโมเดลบน CPU ตอบครั้งหนึ่งได้นานหลายนาที ระหว่างนั้นไม่มีเหตุการณ์อะไรเลย
+        """
+        done = 0
+        left = threading.Event()
+
+        def stop(*_: object) -> None:
+            raise Enough(f"อีก {done} ทีมเสร็จแล้ว ไม่ต้องรอทีมนี้")
+
+        def look() -> None:
+            nonlocal done
+            while not left.wait(self.LOOK):
+                try:
+                    done = self._finished(self._read())
+                except GitHubError:
+                    continue
+                if done >= self._enough and not self._over:
+                    self._over = True
+                    _wake()
+                    return
+
+        if not self._enough:
+            yield
+            return
+        signal.signal(WAKE, stop)
+        threading.Thread(target=look, daemon=True).start()
+        try:
+            yield
+        finally:
+            left.set()
+            signal.signal(WAKE, signal.SIG_IGN)  # สัญญาณที่มาช้าไปต้องไม่ปิดทั้งโปรแกรม
+
+    def _read(self) -> str:
+        return _gh("api", self._place, "--jq", ".body")
+
+    def _finished(self, body: str) -> int:
+        """ทีมอื่นเสร็จไปกี่ทีมแล้ว"""
+        finished = re.findall(rf"^\| (\d+) \| {self.FINISHED}", body, re.MULTILINE)
+        return sum(team != str(self._team) for team in finished)
+
+    def tell(self, words: str, certain: bool = False) -> None:
+        """ทุกทีมแก้ข้อความเดียวกัน จึงทับกันได้ถ้าแก้พร้อมกัน เรื่องสำคัญต้องอ่านซ้ำว่ายังอยู่"""
+        row = f"| {self._team} | {words} |"
+        try:
+            for _ in range(3 if certain else 1):
+                body = self._read()
+                if row in body:
+                    return
+                body = re.sub(rf"^\| {self._team} \|.*$", row, body, flags=re.MULTILINE)
+                _gh("api", "--method", "PATCH", self._place, "--raw-field", f"body={body}")
+        except GitHubError:
+            pass  # คนรออาจเห็นช้าไปบ้าง แต่งานต้องไม่หยุดเพราะเรื่องนี้
+
+
+def _wake() -> None:
+    """ส่งสัญญาณให้ thread หลัก ซึ่งอาจค้างรอคำตอบของโมเดลอยู่"""
+    if sys.platform == "win32":
+        _thread.interrupt_main(WAKE)
+    else:
+        signal.pthread_kill(threading.main_thread().ident, WAKE)
 
 
 def story(result: Path) -> str:
     """สิ่งที่แก้กับหลักฐาน อ่านจบได้ในมือถือโดยไม่ต้องเปิดหน้าอื่น"""
     report = (result / "report.md").read_text(encoding="utf-8")
     patch = (result / "patch.diff").read_text(encoding="utf-8", errors="replace")
-    text = report[report.index("## สิ่งที่แก้") :]
+    text = report[report.index(f"## {DONE}") :]
     if patch.count("\n") <= MOST_LINES:
         text += f"\n````diff\n{patch.strip()}\n````"
     return text
@@ -119,24 +329,26 @@ def waiting(repo: str, label: str) -> list[int]:
 
 
 @contextmanager
-def checkout(repo: str) -> Iterator[Path]:
+def checkout(issue: Issue) -> Iterator[Path]:
     """โหลด repo มาไว้ในโฟลเดอร์ชั่วคราว แล้วลบทิ้งเมื่อเสร็จ"""
     with tempfile.TemporaryDirectory(prefix="yok-", ignore_cleanup_errors=True) as place:
-        folder = Path(place).resolve() / repo.split("/")[1]
-        shallow = ["--depth", "1", "--config", "core.autocrlf=false"]
-        _gh("repo", "clone", repo, str(folder), "--", *shallow)
+        folder = Path(place).resolve() / issue.repo.split("/")[1]
+        options = ["--depth", "1", "--config", "core.autocrlf=false"]
+        options += ["--branch", issue.branch] if issue.branch else []
+        _gh("repo", "clone", issue.repo, str(folder), "--", *options)
         yield folder
 
 
 def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
-    """ใส่ patch ลงใน branch ใหม่ push แล้วเปิด PR พร้อมรายงานหลักฐาน คืนลิงก์ของ PR
+    """ใส่ patch ลงใน branch แล้ว push และเปิด PR พร้อมรายงานหลักฐาน คืนลิงก์ของ PR
 
     ใน GitHub Actions เจ้าของ repo ต้องเปิดสิทธิ์ให้ workflow สร้าง PR ก่อน ถ้ายังไม่เปิดจะคืนลิงก์ที่กด
     สร้าง PR เองได้แทน
     """
-    base = _git(folder, "rev-parse", "--abbrev-ref", "HEAD")
-    branch = f"yok/issue-{issue.number}-{datetime.now():%m%d%H%M%S}"
-    _git(folder, "switch", "--create", branch)
+    branch = issue.branch
+    if not branch:
+        branch = f"yok/issue-{issue.number}-{datetime.now():%m%d%H%M%S}"
+        _git(folder, "switch", "--create", branch)
     apply(result, issue.place(folder))
     _git(folder, "add", "--all")
     names = _git(folder, "diff", "--cached", "--name-only", "-z").split("\0")
@@ -149,6 +361,12 @@ def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
     helper = ["-c", f"{login}=", "-c", f"{login}=!gh auth git-credential"]
     _git(folder, *helper, "push", "--quiet", "--set-upstream", "origin", branch)
 
+    if issue.branch:  # PR ที่เปิดไว้แล้วได้ของใหม่ไปเองตอน push
+        opened = ["--head", branch, "--state", "open", "--json", "url"]
+        if found := json.loads(_gh("pr", "list", "--repo", issue.repo, *opened)):
+            return found[0]["url"]
+    main = ["--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]
+    base = _gh("repo", "view", issue.repo, *main)
     body = result / "pull-request.md"
     report = (result / "report.md").read_text(encoding="utf-8")
     note = "PR นี้เขียนโดย AI ผ่านเทสต์แล้ว แต่ยังต้องมีคนอ่านก่อนกดรับ"
@@ -167,7 +385,7 @@ def open_pull_request(folder: Path, issue: Issue, result: Path) -> str:
 
 def _quiet(text: str) -> str:
     """กัน @ชื่อ ในข้อความของ AI ไม่ให้ GitHub ส่งแจ้งเตือนไปหาคนที่ไม่เกี่ยว"""
-    return re.sub(r"@(?=\w)", "@\u200b", text)
+    return re.sub(r"@(?=\w)", QUIET, text)
 
 
 def _gh(*args: str) -> str:

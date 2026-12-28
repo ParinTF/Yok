@@ -13,7 +13,7 @@ on:
       open_model:
         description: Without that secret, a GGUF file on Hugging Face as owner/repository/file. Empty means the usual one
       options:
-        description: More options for yok, such as --critic or --beast
+        description: More options for yok, such as --critic or --teams 3
 
 permissions:
   contents: read
@@ -52,6 +52,7 @@ jobs:
         uses: ./.github/actions/open-model
         with:
           model: ${{ inputs.open_model }}
+          effort: ${{ !inputs.open_model && 'low' || '' }}
       - run: uv run yok exam ${{ matrix.task }} ${{ steps.open.outputs.options || env.MODEL }} $OPTIONS
       - if: always()
         uses: actions/upload-artifact@v7

@@ -150,6 +150,26 @@ def test_a_right_test_stays_and_the_argument_is_shown(image, shop, tmp_path):
     assert "คนแก้บอกว่าเทสต์ผิด: ลดเมื่อเกิน 10 ชิ้นถูกแล้ว" in report
 
 
+def test_a_test_with_two_mistakes_needs_one_objection(image, shop, tmp_path):
+    """คนเขียนเทสต์ได้ลองเทสต์ที่แก้แล้วกับงานของคนแก้ จึงเห็นที่ผิดที่เหลือเอง"""
+    also = "        self.assertEqual(subtotal(100, 3), 270)"
+    first = [TEST.format(more=f"{WRONG}\n{also}"), READY]
+    second = [TEST.format(more=also), READY, TEST.format(more=""), READY]
+    result, asked, events = play(shop, tmp_path / "runs", first, second, fixer=[FIXED, OBJECT])
+    assert result.winner.steps == 2 and "270" not in result.patch.decode()
+    assert len(asked) == 2 and sum(event["event"] == "appeal" for event in events) == 1
+    back = [e["output"] for e in events if e["event"] == "verify" and e["actor"] == "tester"]
+    assert "for another reason" in back[1] and "300" in back[1]
+
+
+def test_a_wrong_command_is_corrected_too(image, shop, tmp_path):
+    first = [TEST.format(more=""), READY.replace("-q\n", "-q && false\n", 1)]
+    fixer = [FIXED, "แก้แล้ว\nDISPUTE: คำสั่งลงท้ายด้วย false เลยล้มทุกครั้ง\nTASK_DONE"]
+    result, asked, events = play(shop, tmp_path / "runs", first, [READY], fixer=fixer)
+    assert result.winner and [proof.command[-5:] for proof in asked] == ["false", "en -q"]
+    assert [event["changed"] for event in events if event["event"] == "appealed"] == [True]
+
+
 def test_one_racer_breaking_down_does_not_stop_the_race(image, shop, tmp_path):
     def model_for(actor):
         if actor == "fixer-1":

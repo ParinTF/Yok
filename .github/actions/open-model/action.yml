@@ -9,6 +9,8 @@ inputs:
   context:
     description: How many tokens one conversation may hold
     default: "40960"
+  effort:
+    description: How hard it thinks, in the words of that model. Empty leaves it to the model
 
 outputs:
   options:
@@ -21,9 +23,10 @@ runs:
     - id: start
       shell: bash
       env:
-        MODEL: ${{ inputs.model || 'unsloth/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf' }}
+        MODEL: ${{ inputs.model || 'unsloth/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf' }}
         CONTEXT: ${{ inputs.context }}
-        BUILD: b13733
+        EFFORT: ${{ inputs.effort }}
+        BUILD: b13741
         ENOUGH: " That is enough thinking. I will write my reply now."
       run: |
         # Runners for private repositories have half of what the model needs
@@ -34,13 +37,26 @@ runs:
         case "$(uname -m)" in aarch64) arch=arm64 ;; *) arch=x64 ;; esac
         mkdir -p ~/open-model && cd ~/open-model
         curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/$BUILD/llama-$BUILD-bin-ubuntu-$arch.tar.gz" | tar -xz
-        curl -fL --retry 5 --no-progress-meter -o model.gguf "https://huggingface.co/${MODEL%/*}/resolve/main/${MODEL##*/}?download=true"
+        IFS=/ read -r owner name file <<< "$MODEL"
+        for part in $(seq "$(grep -oP '(?<=-of-)\d+' <<< "$file" || echo 1)"); do
+          one="${file/-00001-of-/-$(printf %05d "$part")-of-}"
+          curl -fL --retry 5 --no-progress-meter -o "$(basename "$one")" \
+            "https://huggingface.co/$owner/$name/resolve/main/$one?download=true" &
+        done
+        wait
+        first="$PWD/$(basename "$file")"
         cd "$(dirname "$(find . -name llama-server -type f | head -1)")"
         # The memory left over is for the containers. Small models can think in circles, so stop that
-        LD_LIBRARY_PATH=. nohup ./llama-server -m ~/open-model/model.gguf -c "$CONTEXT" -np 1 -n 6000 \
+        # Qwen4 looks words up in a table of 11 GB, which can stay on the disk
+        options=()
+        if [ "$EFFORT" ]; then options+=(--chat-template-kwargs "{\"reasoning_effort\": \"$EFFORT\"}"); fi
+        LD_LIBRARY_PATH=. nohup ./llama-server -m "$first" -c "$CONTEXT" -np 1 -n 6000 "${options[@]}" \
+          --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
           --reasoning-budget 2048 --reasoning-budget-message "$ENOUGH" \
           --jinja --port 8080 > ~/open-model/server.log 2>&1 &
-        echo "options=--base-url http://127.0.0.1:8080/v1 --model $(basename "$MODEL" .gguf)" >> "$GITHUB_OUTPUT"
+        # It reads much faster than it writes, and what a reviewer finds, it finds early
+        model="$(basename "${MODEL%-00001-of-*}" .gguf)"
+        echo "options=--base-url http://127.0.0.1:8080/v1 --model $model --review-tokens 6000" >> "$GITHUB_OUTPUT"
         for _ in $(seq 150); do
           curl -sf http://127.0.0.1:8080/health > /dev/null && exit 0
           sleep 2

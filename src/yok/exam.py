@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from . import bugs, upgrade
+from . import bugs, teams, upgrade
 from .agents import ModelFor
 from .demo import TASKS
 from .lab import TEST_TIMEOUT, Lab
@@ -29,9 +29,9 @@ RIGHT, WRONG, GAVE_UP, BROKE = "right", "wrong", "gave up", "broke"
 @dataclass(frozen=True)
 class Task:
     name: str
-    kind: str
+    kind: str  # bug, add หรือ upgrade
     repo: Path
-    ask: str  # อาการของบั๊ก ว่างถ้าเป็นงานอัปเกรด
+    ask: str  # อาการของบั๊กหรือของที่อยากได้ ว่างถ้าเป็นงานอัปเกรด
     hidden: str | tuple[str, ...]  # คำสั่งรันข้อสอบ หรือคำขอที่สองรุ่นต้องตอบเหมือนกัน
     files: dict[str, bytes]  # ไฟล์ข้อสอบ
     database: Path | None = None
@@ -51,6 +51,7 @@ class Mark:
     seconds: float
     tokens: int
     note: str = ""
+    sure: bool | None = None  # ทำหลายทีมแล้วบอกว่ามั่นใจไหม
 
 
 def tasks(names: Sequence[str] = (), folder: Path = TASKS) -> list[Task]:
@@ -81,9 +82,15 @@ def _read(path: Path) -> Task:
 
 
 def sit(
-    task: Task, model_for: ModelFor, critic_rounds: int, out: Path, listen: Listen, **effort: Any
+    task: Task,
+    model_for: ModelFor,
+    critic_rounds: int,
+    out: Path,
+    listen: Listen,
+    crowd: tuple[int, int] = (1, 1),
+    **effort: Any,
 ) -> Mark:
-    """ทำหนึ่งข้อแล้วให้คะแนน"""
+    """ทำหนึ่งข้อแล้วให้คะแนน crowd คือกี่ทีม และทำพร้อมกันได้กี่ทีม"""
     events: list[dict[str, Any]] = []
 
     def hear(event: dict[str, Any]) -> None:
@@ -97,8 +104,11 @@ def sit(
     try:
         if task.kind == "upgrade":
             return _sit_upgrade(task, model_for, effort, events, hear)
-        job = bugs.BugJob(bug=task.ask, protect=("tests",), **effort)
-        result = bugs.run(job, model_for, lambda proof: "", hear)
+        job = bugs.BugJob(bug=task.ask, new=task.kind == "add", protect=("tests",), **effort)
+        if crowd[0] > 1:
+            result = teams.run(job, *crowd, model_for, hear)
+        else:
+            result = bugs.run(job, model_for, bugs.unasked, hear)
         return _mark(task, result, events, lambda patch: _passes(task, repo, patch))
     except JobError as error:  # เช่น เขียนเทสต์ที่จับบั๊กไม่ได้ ถือว่าทำไม่ได้ ไม่ใช่ทำผิด
         return _mark(task, None, events, lambda patch: False, note=str(error))
@@ -155,6 +165,7 @@ def _mark(
         seconds=max((event["t"] for event in events), default=0),
         tokens=sum(sum(event["usage"].values()) for event in replies),
         note=note.splitlines()[0] if note else "",
+        sure=result.cross.sure if winner and result.cross else None,
     )
 
 
@@ -193,4 +204,7 @@ def summary(marks: Iterable[Mark]) -> str:
         f"\nถูก {right} จาก {len(marks)} ข้อ ปล่อยของผิดผ่าน {wrong} ข้อ "
         f"ถ้าเชื่อ AI ตั้งแต่ครั้งแรกจะถูก {naive} ข้อ"
     )
+    if sure := [mark for mark in marks if mark.sure]:
+        true = sum(mark.final == RIGHT for mark in sure)
+        lines.append(f"\nบอกว่ามั่นใจ {len(sure)} ข้อ ในนั้นถูกจริง {true} ข้อ")
     return "\n".join(lines)

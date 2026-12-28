@@ -10,6 +10,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
+from functools import cached_property
 from pathlib import Path
 
 from . import gate
@@ -17,7 +18,7 @@ from .loop import CommandResult
 
 IMAGES = Path(__file__).parent / "images"
 
-SKIP_DIRS = {".venv", "venv", "node_modules", "__pycache__", ".vs"}
+SKIP_DIRS = {".venv", "venv", "node_modules", "__pycache__", ".vs", ".next", ".turbo"}
 SECRETS = (".env", ".env.*", "*.pem", "*.key", "*.pfx")
 NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
 
@@ -52,7 +53,7 @@ git config user.name yok
 git config user.email yok@localhost
 git config core.autocrlf false
 printf '%s\n' __pycache__/ '*.pyc' .pytest_cache/ '*.egg-info/' bin/ obj/ TestResults/ \
-  node_modules/ >> .git/info/exclude
+  node_modules/ .next/ .turbo/ coverage/ >> .git/info/exclude
 xargs -0 --no-run-if-empty git --literal-pathspecs add -f --
 git add -A
 git commit -q --allow-empty -m base
@@ -122,6 +123,21 @@ class Snapshot:
         with tarfile.open(fileobj=buffer, mode="a") as tar:
             _add(tar, files, 0o644)
         return Snapshot(buffer.getvalue(), self.names)
+
+    @cached_property
+    def _places(self) -> dict[str, slice]:
+        """แต่ละไฟล์อยู่ตรงไหนของ tar จะได้ไม่ต้องไล่หาใหม่ทุกครั้ง"""
+        with tarfile.open(fileobj=io.BytesIO(self.tar)) as tar:
+            return {
+                file.name: slice(file.offset_data, file.offset_data + file.size)
+                for file in tar
+                if file.isfile()
+            }
+
+    def read(self, name: str) -> str:
+        """เนื้อหาของไฟล์ไว้อ่าน บรรทัดที่จบแบบ Windows จบแบบเดียวกันหมด ว่างถ้าไม่มีไฟล์นี้"""
+        text = self.tar[self._places.get(name, slice(0))].decode(errors="replace")
+        return text.replace("\r\n", "\n")
 
 
 def snapshot(repo: Path, skip: Path | None = None) -> Snapshot:

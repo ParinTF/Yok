@@ -3,29 +3,49 @@
 from __future__ import annotations
 
 import re
+import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from .lab import Lab
-from .loop import DONE, Check, Meter, Model, Outcome, solve
+from .loop import (
+    DONE,
+    HOW,
+    LEAD,
+    NOTHING,
+    Check,
+    CommandResult,
+    Meter,
+    Model,
+    Outcome,
+    Share,
+    solve,
+)
 from .sandbox import Sandbox
 
 CRITIC_STEPS = 12
 MOST_FILES = 150  # รายชื่อไฟล์ที่บอกให้ตั้งแต่ต้น จะได้ไม่ต้องเสียรอบแรกไปกับ ls
+WHOLE = 6_000  # repo ที่มีโค้ดไม่เกินกี่ไบต์ถึงจะแปะให้อ่านทั้งหมดตั้งแต่แรก
 DIFF_LIMIT = 20_000
 
-FIELDS = ("TEST", "SUITE", "WHY", "DISPUTE", "TRY")
+FIELDS = ("TEST", "SUITE", "WHY", "DISPUTE", "TRY", "NAME")
 
 # ถ้าไม่บอก พอแก้ตามตัวจับผิดแล้ว ข้อความปิดงานจะเล่าแค่เรื่องที่เพิ่งแก้
 WHOLE_STORY = (
     "People see only your last reply, so describe the whole change in it, not just this part."
 )
 
+TOO_LATE = "ครบเพดานก่อนจะได้แก้เรื่องนี้"
+
 ModelFor = Callable[[str], Model]
 
+UNREADABLE = "The person who asked reads Thai and"  # หน้าเว็บดูจากคำนี้ว่าไม่ใช่เพราะงานผิด
 THAI = re.compile(r"[\u0e00-\u0e7f]")
+STRANGE = re.compile(
+    r"[\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+"
+)  # รัสเซีย ญี่ปุ่น จีน เกาหลี
 
 
 @dataclass(frozen=True)
@@ -73,6 +93,13 @@ class Bench:
     meter: Meter
     record: Callable[[str, str, dict[str, Any]], None]  # (ใคร, เกิดอะไร, รายละเอียด)
     max_steps: int = 30
+    review_tokens: int = 0  # ตัวจับผิดเขียนได้กี่ token ต่อรอบ 0 คือไม่จำกัด
+
+    def short(self) -> Bench:
+        """โต๊ะของตัวที่เขียนได้จำกัด"""
+        if not self.review_tokens:
+            return self
+        return replace(self, meter=Share(self.meter, self.review_tokens))
 
 
 @dataclass(frozen=True)
@@ -91,6 +118,7 @@ class Goal(ABC):
     base: tuple[bytes, ...] = ()  # patch ที่ใส่ให้ก่อนเริ่มแก้ เช่น เทสต์ที่จับบั๊ก
     off_limits: tuple[str, ...] = ()  # ที่ที่ห้ามคนแก้แตะ
     handed: tuple[str, ...] = ()  # ไฟล์ที่เราเอาไปวางเพิ่มในเครื่องของคนแก้เองระหว่างทาง
+    about: tuple[str, ...] = ()  # ไฟล์ที่ต้องได้อ่านแน่ๆ
 
     def __init__(self, lab: Lab) -> None:
         self.lab = lab
@@ -104,8 +132,12 @@ class Goal(ABC):
         """ตรวจ patch รวมถึงเรื่องที่ตัวจับผิดเคยเจอ (found) เว้นเรื่องที่คนต้องตัดสินแล้ว (settled)"""
 
     @abstractmethod
-    def review(self, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
-        """คำสั่งกับโจทย์ของตัวจับผิด"""
+    def review(self, turn: int, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
+        """คำสั่งกับโจทย์ของตัวจับผิด turn ที่ต่างกันเริ่มดูจากคนละเรื่อง"""
+
+    def beside(self, script: str, tag: str, patch: bytes) -> str:
+        """สิ่งที่บอกตัวจับผิดเพิ่มท้ายผลของคำสั่งที่มันเพิ่งรัน ว่างคือไม่มีอะไรจะบอก"""
+        return ""
 
     @abstractmethod
     def read_case(self, text: str, box: Sandbox, tag: str, patch: bytes) -> Proof | Check | None:
@@ -115,7 +147,7 @@ class Goal(ABC):
     def object(self, case: Proof, found: Sequence[Proof], box: Sandbox) -> str:
         """บอกคนแก้ว่าตัวจับผิดเจออะไร box คือเครื่องของคนแก้ จะวางอะไรไว้ให้ลองเองก็ได้"""
 
-    def appeal(self, actor: str, reason: str, box: Sandbox) -> str:
+    def appeal(self, actor: str, reason: str, patch: bytes, box: Sandbox) -> str:
         """คนแก้บอกว่าเกณฑ์ตรวจผิดเอง คืนคำตอบที่จะบอกมัน ว่างคือไม่มีใครดูให้ใหม่ได้"""
         return ""
 
@@ -137,17 +169,27 @@ def field(name: str, text: str) -> str:
     return next(iter(fields(name, text)), "")
 
 
-def fields(name: str, text: str) -> list[str]:
+def fields(name: str, text: str, whole: bool = False) -> list[str]:
+    """ทุกบรรทัดแบบนั้น whole คือเอาคำอธิบายที่อยู่นอกเครื่องหมาย ` มาด้วย"""
     # โมเดลตัวเล็กชอบเขียน `คำสั่ง && TASK_DONE` ถ้าไม่ตัดออก คำสั่งนี้จะล้มทุกครั้งแม้เทสต์ผ่าน
     text = re.sub(r"[ \t]*(?:&&|;)[ \t]*TASK_DONE\b", "", text)
-    found = re.findall(rf"^[ \t>*-]*{name}:(.+)$", text, re.MULTILINE)
-    values = (re.sub(r"^\*+", "", value.strip()).strip() for value in found)
-    return [value[1:-1].strip() if value[:1] == value[-1:] == "`" else value for value in values]
+    text = re.sub(rf"[ \t]({name}: none)[ \t]*$", r"\n\1", text, flags=re.MULTILINE)  # ต่อท้ายประโยค
+    values = []
+    for lead, tail, value in re.findall(rf"{LEAD}{name}([*`]*):(.+)$", text, re.MULTILINE):
+        value = value.strip().lstrip("*").strip()
+        if whole:
+            value = value.replace("`", "")
+        elif lead.count("`") > tail.count("`"):  # ครอบทั้งบรรทัด เช่น `TEST: pytest -q`
+            value = value.partition("`")[0].strip()
+        elif value[:1] == value[-1:] == "`":
+            value = value[1:-1].strip()
+        values.append(value)
+    return values
 
 
 def prose(text: str) -> str:
     """ข้อความของโมเดลที่ตัดบรรทัดสำหรับโปรแกรมออกแล้ว"""
-    text = re.sub(rf"^[ \t>*-]*(?:{'|'.join(FIELDS)}):.*$", "", text, flags=re.MULTILINE)
+    text = re.sub(rf"{LEAD}(?:{'|'.join(FIELDS)})[*`]*:.*$", "", text, flags=re.MULTILINE)
     return re.sub(r"\n{3,}", "\n\n", DONE.sub("", text)).strip()
 
 
@@ -169,6 +211,13 @@ def fix(
         cases = [*found, *(dispute.proof for dispute in disputes)]
         return [*goal.handed, *(name for case in cases for name in case.files)]
 
+    def leave(cases: Sequence[Proof], answer: str) -> None:
+        """ไม่แก้เรื่องพวกนี้ ให้คนตัดสิน"""
+        about = {"notes": [case.note for case in cases]}
+        about["commands"] = [case.command for case in cases]
+        bench.record(actor, "dispute", {**about, "answer": answer})
+        disputes.extend(Dispute(case, answer) for case in cases)
+
     with goal.lab.box(*goal.base) as box:
 
         def verify(text: str) -> Check:
@@ -184,7 +233,7 @@ def fix(
             # ยังไม่ผ่านตั้งแต่เกณฑ์หลัก แต่คนแก้บอกว่าเกณฑ์นั้นเองที่ผิด ให้คนเขียนเกณฑ์ดูใหม่
             if text:
                 objection = "" if finding.ok or finding.failed else answer
-            if text and objection and (told := goal.appeal(actor, answer, box)):
+            if text and objection and (told := goal.appeal(actor, answer, patch, box)):
                 finding = goal.check(patch, found, settled)
                 if finding.ok:
                     objection = ""
@@ -193,7 +242,7 @@ def fix(
 
             # คนแก้เถียงได้ว่าเรื่องไหนไม่ต้องแก้ แต่ต้องบอกเหตุผล และต้องเป็นเรื่องที่เคยเห็นแล้ว
             if not text and all(case in found for case in finding.failed):
-                answer = "ครบเพดานก่อนจะได้แก้เรื่องนี้"
+                answer = TOO_LATE
             known = {case.command for case in finding.failed} <= shown | goal.seen(box)
             settles = finding.failed and finding.debatable and answer and known
             if not finding.ok and not settles:
@@ -202,28 +251,25 @@ def fix(
                 output = finding.output + (dropped if ignored else "")
                 return Check(False, output, patch, ignored)
             if finding.failed:
-                about = {
-                    "notes": [case.note for case in finding.failed],
-                    "commands": [case.command for case in finding.failed],
-                }
-                bench.record(actor, "dispute", {**about, "answer": answer})
-                disputes.extend(Dispute(case, answer) for case in finding.failed)
+                leave(finding.failed, answer)
                 found[:] = [case for case in found if case not in finding.failed]
 
-            if text and rounds < critic_rounds and not bench.meter.empty:
+            if rounds < critic_rounds and not bench.meter.empty:
                 rounds += 1
                 bench.record(actor, "passed", {"output": finding.output})
                 known = [*found, *(dispute.proof for dispute in disputes)]
                 case, reviewed = _challenge(bench, goal, number, rounds, model_for, patch, known)
-                if case:
+                if case and text:
                     found.append(case)
                     shown.add(case.command)
                     told = f"{goal.object(case, found, box)}\n\n{WHOLE_STORY}"
                     return Check(False, told, patch, ignored)
+                if case:  # คนแก้หมดรอบแล้ว อย่างน้อยคนอ่านต้องได้รู้
+                    leave([case], TOO_LATE)
             return Check(True, finding.output, patch, ignored)
 
         system, task = goal.assignment(number, critic_rounds > 0)
-        outcome = work(bench, actor, model, task, system, box, verify, bench.max_steps)
+        outcome = work(bench, actor, model, task, system, box, verify, bench.max_steps, goal.about)
         lines = box.lines(exclude=[*goal.off_limits, *given()])
 
     repair = Repair(
@@ -279,11 +325,20 @@ def _challenge(
             case = answer
             return Check(True, case.output if case else "")
 
-        system, task = goal.review(tag, patch, known)
+        def run(script: str) -> CommandResult:
+            done = box.run(script)
+            more = goal.beside(script, tag, patch)
+            return replace(done, output=f"{done.output}\n\n{more}") if more else done
+
+        system, task = goal.review(number + round_ - 1, tag, patch, known)
         if known:
             earlier = "\n".join(f"- {proof.note}" for proof in known)
             task += f"\n\nAlready reported, so look for something else:\n{earlier}"
-        outcome = work(bench, actor, model_for(actor), task, system, box, verify, CRITIC_STEPS)
+        about = [*touched(patch), *goal.about]
+        model = model_for(actor)
+        outcome = work(
+            bench.short(), actor, model, task, system, box, verify, CRITIC_STEPS, about, run
+        )
 
     finished = outcome.reason == "done"
     if case:
@@ -291,6 +346,11 @@ def _challenge(
     else:
         bench.record(f"fixer-{number}", "cleared", {"finished": finished})
     return case, finished
+
+
+def touched(patch: bytes) -> list[str]:
+    """ไฟล์ที่ patch นี้แก้หรือเพิ่ม"""
+    return re.findall(r"^\+\+\+ b/(.+)$", patch.decode(errors="replace"), re.MULTILINE)
 
 
 def show(proof: Proof) -> dict[str, Any]:
@@ -303,6 +363,37 @@ def show(proof: Proof) -> dict[str, Any]:
     }
 
 
+def _look(box: Sandbox, about: Sequence[str]) -> str:
+    """สิ่งที่ต้องเปิดดูอยู่แล้ว ให้มาตั้งแต่แรก แต่ละรอบที่ไม่ต้องเสียไปคือเวลาที่คนไม่ต้องรอ"""
+    git = "git -c core.quotepath=off"
+    listed = box.run(f"{git} ls-files | head -{MOST_FILES}").output
+    names, lead = list(about), "What is in the ones that matter most, so do not open them again:"
+    if int(box.run("git grep -Ih '' | wc -c").output) <= WHOLE:
+        names = box.run(f"{git} grep -Il ''").output.splitlines()
+        lead = "What is in them, so do not open them again:"
+    show = """[ -f "$name" ] && printf '=== %s ===\\n' "$name" && cat -- "$name" && echo"""
+    shown = box.run(f"for name in {shlex.join(names)}; do {show}; done").output if names else ""
+    return "\n\n".join(["Files in /work:", listed, *([lead, shown] if shown else [])])
+
+
+def _readable(verify: Callable[[str], Check]) -> Callable[[str], Check]:
+    """โมเดลตัวเล็กเผลอตอบเป็นอังกฤษหรือมีคำจีนปน ให้เขียนใหม่หนึ่งครั้งก่อนที่คนจะได้อ่าน"""
+    asked = False
+
+    def check(text: str) -> Check:
+        nonlocal asked
+        told = f"{prose(text)} {field('WHY', text)}".strip()
+        words = STRANGE.findall(told)
+        found_nothing = "none" in (field("TEST", text).lower(), field("TRY", text).lower())
+        if asked or found_nothing or not told or (THAI.search(told) and not words):
+            return verify(text)
+        asked = True
+        wrong = f"cannot read {', '.join(dict.fromkeys(words))}" if words else "will read this"
+        return Check(False, f"{UNREADABLE} {wrong}. Send the same last reply again, all in Thai.")
+
+    return check
+
+
 def work(
     bench: Bench,
     actor: str,
@@ -312,16 +403,24 @@ def work(
     box: Sandbox,
     verify: Callable[[str], Check],
     max_steps: int,
+    about: Sequence[str] = (),
+    run: Callable[[str], CommandResult] | None = None,
+    proofread: bool = True,
 ) -> Outcome:
-    if THAI.search(task):  # โมเดลตัวเล็กมักเผลอตอบเป็นอังกฤษ ถ้าไม่บอกชื่อภาษาตรงๆ
-        system += "\n\nWrite everything that people will read in Thai."
-    listed = box.run(f"git ls-files | head -{MOST_FILES}").output
-    message = f"{task}\n\nFiles in /work:\n\n{listed}"
+    if THAI.search(task) and not STRANGE.search(task):
+        # โมเดลตัวเล็กมักเผลอตอบเป็นอังกฤษ ถ้าไม่บอกชื่อภาษาตรงๆ
+        system += (
+            "\n\nWrite everything that people will read in Thai. Apart from names in the code, "
+            "do not mix in words from other languages."
+        )
+        verify = _readable(verify) if proofread else verify
+    system = system.replace(HOW, model.manner.how).replace(NOTHING, model.manner.nothing)
+    message = f"{task}\n\n{_look(box, about)}"
     bench.record(actor, "begin", {"model": model.name, "system": system, "message": message})
     return solve(
         message,
         model,
-        box.run,
+        run or box.run,
         verify,
         system=system,
         meter=bench.meter,

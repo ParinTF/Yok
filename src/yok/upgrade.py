@@ -14,7 +14,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import dotnet, prompts, routes
@@ -24,6 +24,7 @@ from .lab import TEST_TIMEOUT, Lab
 from .loop import Check
 from .pages.browser import parse
 from .pages.compare import explain
+from .pages.hints import LEAD
 from .prepare import prepare
 from .sandbox import Sandbox, SandboxError, ensure_image, snapshot
 from .session import Job, JobError, Listen, Result, Run, compete, open_run, preparing
@@ -223,6 +224,10 @@ class Past:
             raise JobError(f"เปิดเว็บเดิมในคอนเทนเนอร์ไม่ได้\n{done.output}")
 
 
+# คำขอที่ตัวจับผิดเปิดดูเอง เช่น pages 'GET /api/items/1'
+LOOKED = re.compile(r"""\bpages((?:\s+(?:'[^'\n]+'|"[^"$\n]+"))+)""")
+
+
 class UpgradeGoal(Goal):
     def __init__(
         self,
@@ -243,6 +248,10 @@ class UpgradeGoal(Goal):
         self._finished = finished
         self._has_data = any(page["request"].startswith("DATA ") for page in pages)
         self._tried: set[str] = set()  # ตัวจับผิดที่ลองเทียบอะไรไปแล้วอย่างน้อยหนึ่งครั้ง
+        place = PurePosixPath(site["project"])
+        self.about = tuple(
+            str(place.with_name(n)) for n in (place.name, "Program.cs", "Startup.cs")
+        )
 
     def assignment(self, number: int, reviewed: bool) -> tuple[str, str]:
         old = self._site["old"]
@@ -305,7 +314,7 @@ class UpgradeGoal(Goal):
             raise SandboxError(f"เทียบหน้าไม่สำเร็จ\n{done.output}") from None
         return done.output, None if result["error"] else result["walks"]
 
-    def review(self, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
+    def review(self, turn: int, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
         old, count = self._site["old"], len(self._pages)
         system = prompts.upgrade_critic(old, NEW, count, self._has_data, self.lab)
         diff = patch.decode(errors="replace")[:DIFF_LIMIT]
@@ -328,11 +337,9 @@ class UpgradeGoal(Goal):
         try:
             for request in requests:
                 parse(request)
-            answers = json.dumps(self._past.ask(requests), ensure_ascii=False)
+            answers, output, results = self._both(requests, patch)
         except (ValueError, JobError) as error:
             return Check(False, str(error))
-        with self._clean.box(patch, extras={BEFORE: f"[{answers}]".encode()}) as clean:
-            output, results = self._compare(clean)
         if results is None:
             return Check(False, output)
         if not any(page["diff"] for page in results[0]):
@@ -343,7 +350,32 @@ class UpgradeGoal(Goal):
                 "the line `TRY: none`.",
             )
         note = field("WHY", text) or prose(text) or requests[0]
-        return Walk("\n".join(requests), output, note, answers=answers)
+        shown = output.partition(LEAD)[0].strip()  # คนอ่านต้องการแค่ที่ต่าง
+        return Walk("\n".join(requests), shown, note, answers=answers)
+
+    def _both(self, requests: Sequence[str], patch: bytes) -> tuple[str, str, list[Answers] | None]:
+        """ส่งคำขอไปหาทั้งสองรุ่น คืนคำตอบของรุ่นเก่า กับข้อความและผลของการเทียบ"""
+        answers = json.dumps(self._past.ask(requests), ensure_ascii=False)
+        with self._clean.box(patch, extras={BEFORE: f"[{answers}]".encode()}) as clean:
+            return answers, *self._compare(clean)
+
+    def beside(self, script: str, tag: str, patch: bytes) -> str:
+        """ตัวจับผิดเปิดดูได้แค่รุ่นใหม่ จึงบอกให้เลยว่ารุ่นเก่าตอบเหมือนกันไหม ไม่งั้นมันจะเดาเอง"""
+        looked = [ask for asked in LOOKED.findall(script) for ask in shlex.split(asked)]
+        try:
+            for request in looked:
+                parse(request)
+            results = self._both(looked, patch)[1:] if looked else ("", None)
+        except (ValueError, JobError):  # คำสั่ง pages บอกเหตุผลไปแล้ว
+            return ""
+        output, answers = results
+        if answers is None:
+            return ""
+        self._tried.add(tag)
+        if any(page["diff"] for page in answers[0]):
+            told = output.partition(LEAD)[0].strip()
+            return f"The old version answers differently (- is old, + is new). {told}"
+        return "The old version gives the same answer."
 
     def object(self, case: Proof, found: Sequence[Proof], box: Sandbox) -> str:
         walks = [self._pages, *(json.loads(case.answers) for case in found)]

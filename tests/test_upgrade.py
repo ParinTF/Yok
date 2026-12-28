@@ -165,6 +165,24 @@ def test_the_critic_has_to_show_a_request_that_differs(goal, edit):
     assert goal.check(b"", [case], []).ok
 
 
+def test_the_critic_hears_what_the_old_version_answers(goal, edit):
+    patch = edit("s/FromDays(2)/FromDays(3)/")
+
+    def heard(script):
+        return goal.beside(script, "review_1_1", patch)
+
+    assert heard("cat Program.cs; pages; pages --build") == ""
+    assert heard("pages 'เปิดดูเอง'") == "" and heard('pages "GET $path"') == ""
+    assert (
+        heard("pages 'GET /list' \"GET /items/0\" | head")
+        == "The old version gives the same answer."
+    )
+    told = heard("cd /work && pages 'GET /api/count'")
+    assert "differently" in told and '-"open": "2.00:00:00"' in told
+    # ลองเทียบไปแล้วจริง จึงบอกได้ว่าไม่เจออะไร
+    assert goal.read_case("TRY: none", None, "review_1_1", patch) is None
+
+
 def test_a_whole_job_from_the_first_edit_to_the_real_files(tiny, tmp_path):
     def bash(text):
         return f"แก้\n```bash\n{text}\npages\n```"

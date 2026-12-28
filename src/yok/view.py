@@ -10,9 +10,9 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from .agents import Proof, prose
+from .agents import UNREADABLE, Proof, prose
 from .loop import BLOCK
-from .report import CAREFUL, REASONS, name, objections
+from .report import CAREFUL, REASONS, lasted, name, objections
 from .session import Result
 
 COLORS = ("magenta", "yellow", "cyan", "green", "blue")
@@ -24,10 +24,14 @@ class View:
         self.detail = detail  # พิมพ์คำสั่งกับผลลัพธ์ของทุกรอบด้วย
         self._thoughts: dict[str, str] = {}
         self._racing = False
+        self._new = False  # เพิ่มของใหม่ ไม่ใช่แก้บั๊ก
+        self._team = ""  # ทีมที่กำลังพูด ถ้าทำหลายทีม
 
     def __call__(self, event: dict[str, Any]) -> None:
         handler = getattr(self, f"_on_{event['event']}", None)
-        if handler:
+        self._team = f"ทีม {event['team']} " if "team" in event else ""
+        # หลายทีมพูดปนกัน หัวข้อใหญ่ของแต่ละทีมจึงบอกอะไรไม่ได้
+        if handler and not (self._team and event["event"] == "begin"):
             handler(event)
 
     def _on_preparing(self, event: dict[str, Any]) -> None:
@@ -35,8 +39,29 @@ class View:
         self.console.print(Text(f"$ {event['setup']}", "dim"))
 
     def _on_start(self, event: dict[str, Any]) -> None:
-        lead = "งาน" if event["kind"] == "upgrade" else "อาการ"
+        self._new = event["kind"] == "add"
+        lead = {"bug": "อาการ", "upgrade": "งาน"}.get(event["kind"], "อยากได้")
         self.console.print(Text.assemble((f"{lead}  ", "dim"), (event["bug"], "bold")))
+
+    def _on_teams(self, event: dict[str, Any]) -> None:
+        self._title(f"เอาเทสต์ {len(event['tests'])} อันมาสอบ {len(event['able'])} คำตอบ")
+        self._tests = event["tests"]
+        self.console.print(Text("  ".join(f"ทีม {number}" for number in event["able"]), "dim"))
+
+    def _on_row(self, event: dict[str, Any]) -> None:
+        test = self._tests[event["test"]]
+        line = Text()
+        for ok in event["passed"]:
+            mark, color = {True: ("ผ่าน", "green"), False: ("ตก ", "red"), None: ("-  ", "dim")}[ok]
+            line.append(f"{mark}   ", color)
+        whose = f"เทสต์ของทีม {test['team']}: " if test["team"] else ""
+        line.append(whose + " ".join(test["note"].split()))
+        self.console.print(line, no_wrap=not self.detail, overflow="ellipsis")
+
+    def _on_void(self, event: dict[str, Any]) -> None:
+        for place, reason in event["tests"].items():
+            note = " ".join(self._tests[place]["note"].split())
+            self.console.print(Text(f"ไม่นับ: {note}\n  คนแก้ในทีมนั้นบอกว่าเทสต์ผิด: {reason}", "dim"))
 
     def _on_visiting(self, event: dict[str, Any]) -> None:
         self._title(f"เปิดเว็บเดิมบน {event['version']} แล้วเดินดูทุกหน้า")
@@ -52,12 +77,18 @@ class View:
         for command in event["tests"]:
             self.console.print(Text(f"  เทสต์เดิมก็ต้องผ่านด้วย  {command}", "dim"))
 
+    def _on_error(self, event: dict[str, Any]) -> None:
+        if self._team:  # ทีมเดียวหยุด งานยังไปต่อ
+            self._say(event["actor"], event["message"], ("หยุด", "red"))
+
     def _on_begin(self, event: dict[str, Any]) -> None:
-        if event["actor"] == "tester":
-            self._title("เขียนเทสต์ที่จับบั๊กนี้")
+        if event["actor"] == "planner":
+            self._title("ตกลงกันก่อนว่าจะเรียกอะไรว่าอะไร")
+        elif event["actor"] == "tester":
+            self._title("เขียนเทสต์ที่บอกว่าเสร็จเมื่อไหร่" if self._new else "เขียนเทสต์ที่จับบั๊กนี้")
         elif event["actor"].startswith("fixer") and not self._racing:
             self._racing = True
-            self._title("ลงมือแก้")
+            self._title("ลงมือทำ" if self._new else "ลงมือแก้")
 
     def _on_suite(self, event: dict[str, Any]) -> None:
         if not event["ok"]:
@@ -115,6 +146,8 @@ class View:
         actor = event["actor"]
         if event["ignored"]:
             self._say(actor, f"แก้ไฟล์ที่ห้ามแตะ ตัดทิ้งแล้ว: {', '.join(event['ignored'])}", ("", ""))
+        if event["output"].startswith(UNREADABLE):
+            return self._say(actor, "ตอบมาไม่ใช่ภาษาไทยล้วน ขอให้เขียนใหม่", ("", ""))
         if event["ok"] or not self._thoughts.get(actor) or not actor.startswith("fixer"):
             return
         self._say(actor, "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", ("ยังไม่ผ่าน", "red"))
@@ -159,8 +192,12 @@ class View:
             self.console.print(Syntax(patch, "diff", background_color="default", word_wrap=True))
             self.console.print()
         if result.winner:
-            self.console.print(Text("สำเร็จ", "bold green"))
+            self.console.print(self._verdict(result))
             self.console.print(Text(result.winner.summary))
+            for test in result.cross.against if result.cross else ():
+                self.console.print(Text(f"อีกทีมคิดว่า: {test.note}", "yellow"))
+            for doubt in result.cross.doubts if result.cross else ():
+                self.console.print(Text(doubt.replace("`", ""), "yellow"))
             for dispute in result.winner.disputes:
                 self.console.print(Text(f"รอตัดสิน: {dispute.proof.note}", "yellow"))
             for line in result.evidence:
@@ -171,17 +208,26 @@ class View:
             self.console.print(Text(f"ยังแก้ไม่ได้ ({', '.join(reasons)})", "bold red"))
             for line in objections(result):
                 self.console.print(Text(line, "yellow"))
-        used = (
-            f"{result.seconds:.0f} วินาที  {result.usage.total:,} token  หลักฐานอยู่ใน {result.folder}"
-        )
+        used = f"{lasted(result.seconds)}  {result.usage.total:,} token  หลักฐานอยู่ใน {result.folder}"
         self.console.print(Text(used, "dim"))
+
+    def _verdict(self, result: Result) -> Text:
+        cross = result.cross
+        if not cross:
+            return Text("สำเร็จ", "bold green")
+        if cross.sure:
+            return Text(f"มั่นใจ ผ่านเทสต์ทั้ง {cross.tests} อันของ {cross.teams} ทีม", "bold green")
+        return Text(f"แก้แล้ว แต่ยังไม่มั่นใจ ผ่าน {cross.passed} จาก {cross.tests} เทสต์", "bold yellow")
 
     def _title(self, text: str) -> None:
         self.console.print()
         self.console.rule(text, align="left", style="dim")
 
     def _say(self, actor: str, text: str, status: tuple[str, str]) -> None:
-        line = Text.assemble((f"{name(actor)}  ", _color(actor)), " ".join(text.split()))
+        role = {"tester": "เขียนเทสต์", "fixer": "แก้", "critic": "จับผิด"}
+        said = role[actor.partition("-")[0]] if self._team else name(actor)
+        who = f"{self._team}{said}  "
+        line = Text.assemble((who, _color(actor)), " ".join(text.split()))
         if status[0]:
             line.append(f"  {status[0]}", status[1])
         self.console.print(line)

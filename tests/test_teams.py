@@ -1,0 +1,254 @@
+"""หลายทีมทำงานเดียวกัน แล้วสอบไขว้ รันกับ Docker จริงแต่ใช้คำตอบที่เขียนเตรียมไว้"""
+
+import json
+import shutil
+
+import pytest
+
+from yok import demo, teams
+from yok.bugs import BugJob
+from yok.models import ModelError, Scripted
+from yok.session import JobError, apply
+
+RIGHT = "```bash\nsed -i 's/qty > BULK/qty >= BULK/' shop/pricing.py\n```"
+SLOPPY = "```bash\nsed -i 's/qty > BULK_QTY/qty > 8/' shop/pricing.py\n```"
+LONG = "```bash\nsed -i 's/qty > BULK_QTY/qty + 1 > BULK_QTY/; 1i # note' shop/pricing.py\n```"
+
+
+def checks(name, *pairs):
+    """คำตอบของคนเขียนเทสต์ ที่เช็กว่าซื้อกี่ชิ้นต้องได้ราคาเท่าไร"""
+    lines = "\n".join(
+        f"        self.assertEqual(subtotal(100, {qty}), {price})" for qty, price in pairs
+    )
+    write = (
+        f"```bash\ncat > tests/{name}.py <<'END'\nimport unittest\n"
+        "from shop.pricing import subtotal\nclass T(unittest.TestCase):\n"
+        f"    def test_it(self):\n{lines}\nEND\n```"
+    )
+    run = f"TEST: python -m unittest tests.{name} -q"
+    return [write, f"ดู {name}\n{run}\nSUITE: python -m unittest -q\nTASK_DONE"]
+
+
+def script(tests, fix, number, *review):
+    return {
+        "tester": tests,
+        f"fixer-{number}": [fix, f"ทีม {number} แก้แล้ว\nTASK_DONE", "ยืนยัน\nTASK_DONE"],
+        f"critic-{number}": review or ["TEST: none\nTASK_DONE"],
+    }
+
+
+@pytest.fixture
+def play(shop, tmp_path, image):
+    """ให้แต่ละทีมเล่นตามบทของตัวเอง แล้วคืนผลกับทุกเหตุการณ์"""
+
+    def start(*scripts, **options):
+        events, turn = [], iter(scripts)
+        models, again = {}, []
+
+        def model_for(actor):
+            if actor == "tester" and again:  # คนแก้เถียงว่าเทสต์ผิด
+                return Scripted(again.pop())
+            if actor == "tester":  # ทีละทีม ทีมใหม่เริ่มที่คนเขียนเทสต์เสมอ
+                cast = next(turn)
+                if isinstance(cast, Exception):
+                    raise cast
+                again.extend([cast.pop("again")] if "again" in cast else [])
+                models.update({name: Scripted(lines) for name, lines in cast.items()})
+            return models[actor]
+
+        job = BugJob(repo=shop, bug=demo.BUG, protect=("tests",), out=tmp_path / "runs", **options)
+        return teams.run(job, len(scripts), 1, model_for, events.append), events
+
+    return start
+
+
+def test_picks_the_answer_that_passes_the_tests_of_every_team(play, shop):
+    result, events = play(
+        script(checks("test_a", (10, 900)), SLOPPY, 1),
+        script(checks("test_b", (10, 900)), LONG, 2),
+        # มีทีมเดียวที่เช็กว่า 9 ชิ้นต้องไม่ลด
+        script(checks("test_c", (10, 900), (9, 900)), RIGHT, 3),
+    )
+    assert result.winner.actor == "team-3" and result.winner.summary == "ทีม 3 แก้แล้ว"
+    assert result.cross.sure and (result.cross.teams, result.cross.passed) == (3, 3)
+    assert [row["passed"] for row in events if row["event"] == "row"] == [
+        [True, True, True],  # เทสต์เดิมของ repo
+        [True, True, True],
+        [True, True, True],
+        [False, True, True],
+    ]
+    assert result.missed == {"team-1": ["ดู test_c"]}
+    patch = result.patch.decode()
+    assert "test_c.py" in patch and "test_a.py" not in patch and "qty >= BULK_QTY" in patch
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "## มั่นใจ" in report and "ทีมที่ 3 (เลือก)" in report
+    assert json.loads((result.folder / "summary.json").read_text(encoding="utf-8"))["sure"] is True
+    apply(result.folder)
+    assert "qty >= BULK_QTY" in (shop / "shop" / "pricing.py").read_text(encoding="utf-8")
+
+
+def test_says_so_when_teams_disagree(play):
+    result, events = play(
+        script(checks("test_a", (10, 900)), RIGHT, 1),
+        script(checks("test_a", (10, 900), (9, 900)), RIGHT, 2),
+        # ทีมนี้เข้าใจผิด และแก้ให้ตรงกับที่ตัวเองเข้าใจไม่สำเร็จ แต่เทสต์ของมันยังได้สอบทุกคำตอบ
+        script(checks("test_c", (10, 950)), "```bash\ntrue\n```", 3),
+        max_steps=2,
+    )
+    assert result.winner and not result.cross.sure
+    assert [test.note for test in result.cross.against] == ["ดู test_c"]
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "## ยังไม่มั่นใจ" in report and "ผ่าน 2 จาก 3 เทสต์" in report and "- ดู test_c" in report
+    assert "| ทีมที่ 3 | บทที่เตรียมไว้ | แก้ไม่สำเร็จ |" in report
+    assert events[-1]["event"] == "finish" and events[-1]["sure"] is False
+    story = [(e["actor"], e["event"]) for e in events if e.get("team") == 3]
+    assert ("tester-3", "proof") in story and story[-1] == ("fixer-3", "end")
+
+
+def test_one_team_that_misunderstood_does_not_win_with_its_own_test(play):
+    """แต่ละทีมผ่านเทสต์ของตัวเองเสมอ ถ้านับแค่เทสต์ที่ผ่าน ทีมที่เข้าใจผิดอยู่ทีมเดียวจะชนะ"""
+    more = "s/^    return total/    return 2500 if qty == 30 else total/"
+    odd = RIGHT.replace("sed -i '", f"sed -i '{more}; ")
+    result, events = play(
+        script(checks("test_a", (10, 900)), RIGHT, 1),
+        script(checks("test_b", (10, 900), (30, 2500)), odd, 2),
+        script(checks("test_c", (10, 900)), RIGHT, 3),
+    )
+    passed = [row["passed"] for row in events if row["event"] == "row"]
+    assert passed == [[True] * 3, [True] * 3, [False, True, False], [True] * 3]
+    assert result.winner.actor == "team-1" and not result.cross.sure
+    assert [test.note for test in result.cross.against] == ["ดู test_b"]
+
+
+def test_what_only_one_team_changed_is_not_overlooked(play, shop):
+    for name in ("tax", "stock"):
+        (shop / "shop" / f"{name}.py").write_text("RATE = 7\n", encoding="utf-8")
+    also = RIGHT.replace("\n```", "\necho '# ปัดขึ้น' >> shop/{}.py\n```")
+    small = script(checks("test_a", (10, 900)), RIGHT, 1)
+    result, _ = play(small, script(checks("test_b", (10, 900)), also.format("tax"), 2))
+    assert result.winner.actor == "team-2" and result.cross.sure
+
+    result, events = play(
+        script(checks("test_a", (10, 900)), also.format("tax"), 1),
+        script(checks("test_b", (10, 900)), also.format("stock"), 2),
+    )
+    (doubt,) = result.cross.doubts
+    assert not result.cross.sure and events[-1]["doubts"] == [doubt]
+    assert "ทีมอื่นแก้ `shop/tax.py` ด้วย" in doubt or "ทีมอื่นแก้ `shop/stock.py` ด้วย" in doubt
+    assert f"- {doubt}" in (result.folder / "report.md").read_text(encoding="utf-8")
+
+
+def test_an_answer_is_not_lost_because_its_own_test_is_wrong(play):
+    nothing = "```bash\ntrue\n```"
+    result, events = play(
+        script(checks("test_a", (10, 900)), SLOPPY, 1),
+        # แก้ถูก แต่เทสต์ของทีมตัวเองคิดราคาผิด เลยไม่มีวันผ่าน
+        script(checks("test_b", (10, 950)), RIGHT, 2),
+        script(checks("test_c", (10, 900), (9, 900)), nothing, 3),
+        max_steps=2,
+    )
+    assert result.winner.actor == "team-2" and result.winner.summary == "ทีม 2 แก้แล้ว"
+    assert not result.cross.sure and [test.note for test in result.cross.against] == ["ดู test_b"]
+    assert "qty >= BULK_QTY" in result.patch.decode() and "test_c.py" in result.patch.decode()
+
+    breaks = "```bash\nsed -i 's/unit_price \\* qty/900/' shop/pricing.py\n```"
+    result, _ = play(
+        script(checks("test_d", (10, 900)), breaks, 1),
+        script(checks("test_e", (10, 900)), nothing, 2),
+        max_steps=2,
+    )
+    assert result.winner is None and events[-1]["solved"]
+
+
+def test_a_test_that_its_own_team_calls_wrong_holds_nobody_up(play):
+    def reviewed(name, fix, number, price, answer):
+        """ตัวจับผิดเจอจริงว่า 9 ชิ้นก็ได้ลด แต่คิดราคาที่ควรได้มาเป็น price"""
+        write, last = checks(name, (9, price))
+        case = last.replace(f"ดู {name}", f"WHY: 9 ชิ้นไม่ควรลด ({number})").partition("\nSUITE")[0]
+        cast = script(
+            checks(f"test_{number}", (10, 900)), SLOPPY, number, write, case + "\nTASK_DONE"
+        )
+        cast[f"fixer-{number}"] = [SLOPPY, "ลองดู\nTASK_DONE", fix, answer]
+        return cast
+
+    right = "```bash\nsed -i 's/qty > 8/qty >= BULK_QTY/' shop/pricing.py\n```"
+    wrong = "9 ชิ้นราคา 900 ไม่ใช่ 950"
+    result, events = play(
+        reviewed("test_review_1_1", right, 1, 900, "แก้แล้ว\nTASK_DONE"),
+        reviewed("test_review_2_1", right, 2, 950, f"แก้แล้ว\nDISPUTE: {wrong}\nTASK_DONE"),
+        critic_rounds=1,
+    )
+    assert [row["passed"] for row in events if row["event"] == "row"][-1] == [False, False]
+    assert result.cross.sure and result.cross.against == () and result.missed == {}
+    (void,) = result.cross.void
+    assert (void.proof.note, void.answer) == ("9 ชิ้นไม่ควรลด (2)", wrong)
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "ไม่นับเทสต์ 1 อัน" in report and wrong in report
+    assert (
+        "test_review_1_1" in result.patch.decode()
+        and "test_review_2_1" not in result.patch.decode()
+    )
+
+
+def test_a_team_that_got_stuck_on_its_own_wrong_test(play):
+    """เทสต์ที่ทีมเองก็ทำให้ผ่านไม่ได้ไม่นับ และคำตอบที่ทีมของมันตรวจไม่จบมาทีหลัง แม้จะแก้น้อยกว่า"""
+    right, tests = "10 ชิ้นต้องได้ 900", checks("test_b", (10, 950))
+    stuck = script(tests, RIGHT, 2) | {"again": tests[1:]}  # คนเขียนเทสต์ยืนยันอันเดิม
+    stuck["fixer-2"] = [RIGHT, f"แก้แล้ว\nDISPUTE: {right}\nTASK_DONE"]
+    result, _ = play(
+        script(checks("test_a", (10, 900)), LONG, 1),
+        stuck,
+        script(checks("test_c", (10, 900)), LONG, 3),
+        max_steps=2,
+    )
+    assert result.winner.actor == "team-1" and result.cross.sure and result.cross.tests == 2
+    assert [(void.proof.note, void.answer) for void in result.cross.void] == [("ดู test_b", right)]
+
+
+def test_one_team_alone_is_never_sure(play):
+    def nothing(number):
+        return {"tester": ["```bash\ntrue\n```"] * 2, f"fixer-{number}": []}
+
+    result, events = play(
+        ModelError("ต่อไม่ได้"),
+        nothing(2),
+        script(checks("test_c", (10, 900)), RIGHT, 3),
+        max_steps=2,
+    )
+    assert result.winner.actor == "team-3" and not result.cross.sure
+    assert "มีทีมเดียวที่ทำทัน" in (result.folder / "report.md").read_text(encoding="utf-8")
+    stopped = [(event["actor"], event["message"]) for event in events if event["event"] == "error"]
+    assert [actor for actor, _ in stopped] == ["fixer-1", "fixer-2"]
+    assert stopped[0][1] == "ต่อไม่ได้"
+
+    with pytest.raises(JobError, match="เขียนเทสต์ที่จับบั๊กนี้ไม่ได้"):
+        play(nothing(1), nothing(2), max_steps=2)
+
+
+def test_a_team_that_ran_out_of_time_still_counts(play, shop, tmp_path):
+    result, _ = play(
+        script(checks("test_a", (10, 900)), SLOPPY, 1),
+        script(checks("test_b", (10, 900), (9, 900)), RIGHT, 2),
+        critic_rounds=1,
+    )
+    # เหมือนเครื่องของทีม 2 ถูกปิดตอนตัวจับผิดกำลังทำงาน
+    folders = {}
+    for number in (1, 2):
+        folders[number] = shutil.copytree(
+            result.folder / "teams" / str(number), tmp_path / f"machine-{number}"
+        )
+    trace = folders[2] / "trace.jsonl"
+    lines = trace.read_text(encoding="utf-8").splitlines(keepends=True)
+    cut = next(place for place, line in enumerate(lines) if '"event": "passed"' in line)
+    trace.write_text("".join(lines[: cut + 1]), encoding="utf-8")
+
+    told = []
+    job = BugJob(repo=shop, bug=demo.BUG, protect=("tests",), out=tmp_path / "judge")
+    again = teams.judge(job, folders, told.append)
+    assert again.winner.actor == "team-2" and again.cross.passed == again.cross.tests == 2
+    assert again.cross.doubts == ("ทีมที่ทำคำตอบนี้ยังตรวจไม่จบ",) and not again.cross.sure
+    assert "qty >= BULK_QTY" in again.patch.decode()
+    # หน้าเว็บเล่นย้อนหลังได้ครบทุกทีม เวลาต้องไม่ย้อนกลับ
+    times = [event["t"] for event in told if event["event"] != "preparing"]
+    assert times == sorted(times) and {event.get("team") for event in told} == {None, 1, 2}
+    assert not teams.judge(job, {2: folders[2]}, told.append).cross.sure

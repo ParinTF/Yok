@@ -9,6 +9,7 @@ import pytest
 from yok.pages.browser import Browser, Page, local, parse
 from yok.pages.compare import blend, describe, difference, explain, settle
 from yok.pages.crawl import MOST_REQUESTS, SAME_SHAPE, crawl
+from yok.pages.hints import CLUES, NOTES, hints
 
 JSON = "application/json; charset=utf-8"
 HTML = "text/html; charset=utf-8"
@@ -334,6 +335,22 @@ def test_the_same_change_on_many_pages_is_told_once():
     told = explain("netcoreapp3.1", [results, [{"request": "GET /ok", "diff": ""}]])
     assert told.startswith("1 of 51 requests get the same answer as on netcoreapp3.1.")
     assert told.count("System.X: พัง") == 1 and "(and 10 more with the same change)" in told
+
+
+def test_known_causes_are_told_where_they_show_up():
+    listed = NOTES.read_text(encoding="utf-8")
+    assert all(listed.count(f"\n- {start}") == 1 for start in CLUES)
+
+    date = '-<input type="date" value="2570-01-04" />\n+<input type="date" value="2027-01-04" />'
+    assert "AddViewOptions(options" in hints(f"GET /Borrow/4\n{date}")
+    required = '-<input name="Note" />\n+<input name="Note" data-val-required="The Note field" />'
+    assert "Leave Nullable off" in hints(required)
+    assert hints(required.replace("-<input name", "-<input required name")) == ""
+    assert "Pre10TimeZone" not in hints("GET /x\n-200\n+401") and "redirect" in hints("+401")
+    late = "GET /api/loans?from=2026-01-02T03:04:05Z\n-[1]\n+[2]"
+    assert "DateTimeModelBinderProvider" in hints(late)
+    assert "TrustServerCertificate" in hints("The certificate chain was issued by an authority")
+    assert hints("11 of 11 requests get the same answer as on netcoreapp3.1.") == ""
 
 
 def test_a_long_line_is_cut_down_to_the_part_that_changed():

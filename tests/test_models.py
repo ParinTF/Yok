@@ -3,11 +3,22 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
 
-from yok.loop import BLOCK, TooLong, Usage
-from yok.models import Claude, ModelError, OpenAICompatible, load, plain, unlooped, unsaid
+from yok.loop import BLOCK, PLAIN, CommandResult, Meter, TooLong, Usage, solve
+from yok.models import (
+    BASH,
+    TOOL,
+    Claude,
+    ModelError,
+    OpenAICompatible,
+    load,
+    plain,
+    unlooped,
+    unsaid,
+)
 
 
 @pytest.fixture
@@ -15,17 +26,22 @@ def server():
     """เซิร์ฟเวอร์ที่ตอบตาม state.answer และจำคำขอล่าสุดไว้"""
 
     class State:
-        status, answer, path, body = 200, {}, None, None
+        status, answer, path, body, tools = 200, {}, None, None, True
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             State.path = self.path
             State.body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if State.body.get("max_tokens") == 1:  # แค่ลองว่ารับเครื่องมือไหม
+                return self.send(200 if State.tools else 400, {"error": {"message": "no tools"}})
             given = State.answer(State.body) if callable(State.answer) else State.answer
             if State.body.get("stream") and State.status == 200:
                 return self.stream(given)
+            return self.send(State.status, given)
+
+        def send(self, status, given):
             payload = json.dumps(given).encode()
-            self.send_response(State.status)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -178,6 +194,7 @@ def test_openai_compatible_drops_thinking(server):
         "messages": [{"role": "system", "content": "sys"}, *MESSAGES],
         "stream": True,
         "stream_options": {"include_usage": True},
+        "tools": [BASH],
     }
     assert reply.text.strip() == "TASK_DONE"
     assert reply.usage == Usage(input=40, cache_read=60, output=9)
@@ -256,29 +273,111 @@ def test_only_an_answer_at_the_very_end_counts(thoughts, meant):
     assert unsaid(thoughts) == meant
 
 
-def test_a_model_that_only_knows_tools_is_given_one(server):
-    function = {"name": "bash", "arguments": '{"command": "ls"}'}
-    call = {"index": 0, "id": "1", "type": "function", "function": function}
-    model = load("gpt-oss-20b", f"{server.url}/v1")
-    bodies = []
+def call(command, number="1"):
+    function = {"name": "bash", "arguments": json.dumps({"command": command})}
+    return {"index": 0, "id": number, "type": "function", "function": function}
+
+
+def converse(model, limit=9):
+    """คุยจนมันบอกว่าเสร็จ คืนคำสั่งที่ถูกรัน"""
+    ran = []
+
+    def run(command):
+        ran.append(command)
+        return CommandResult(0, f"ผลของ {command.strip()}")
+
+    done = solve("งาน", model, run, check, system="sys", meter=Meter(10**9), max_steps=limit)
+    assert done.solved
+    return ran
+
+
+def check(text):
+    return SimpleNamespace(ok="TASK_DONE" in text, output="ยังไม่เสร็จ", ignored=())
+
+
+def test_an_agent_model_calls_bash_and_gets_its_own_words_back(server):
+    first = {**call("ls"), "id": "a"}, {**call("cat x"), "index": 1, "id": "b"}
+    turns = iter(
+        [
+            answer("ดูก่อน", tool_calls=first, reasoning_content="คิดอยู่"),
+            answer("", reasoning_content="ลืมตอบ"),
+            answer("แก้แล้ว\nTASK_DONE"),
+        ]
+    )
+    server.answer = lambda body: next(turns)
+    model = load("qwen4", f"{server.url}/v1")
+    assert model.manner is TOOL and "tool `bash`" in TOOL.again
+    assert converse(model) == ["ls\ncat x\n"]
+    _, task, spoke, other, result, empty, told = server.body["messages"]
+    assert task == {"role": "user", "content": "งาน"}
+    assert (spoke["content"], spoke["reasoning_content"]) == ("ดูก่อน", "คิดอยู่")
+    assert [part["id"] for part in spoke["tool_calls"]] == ["a", "b"]
+    assert spoke["tool_calls"][0]["function"] == {"name": "bash", "arguments": '{"command": "ls"}'}
+    assert (other["role"], other["tool_call_id"]) == ("tool", "a")
+    assert (result["role"], result["tool_call_id"]) == ("tool", "b")
+    assert result["content"] == "exit code: 0\nผลของ ls\ncat x"
+    # คำตอบว่างไม่มีอะไรให้จำ และคำเตือนต้องบอกให้เรียกเครื่องมือ
+    assert empty == {"role": "assistant", "content": "(empty reply)"}
+    assert told["role"] == "user" and TOOL.again in told["content"]
+
+
+def test_a_command_that_was_cut_off_is_not_sent_back(server):
+    """เซิร์ฟเวอร์จริงตอบ 500 ทุกครั้งที่เจอคำสั่งครึ่งๆ กลางๆ ในบทสนทนา ทีมนั้นเลยพังไปทั้งทีม"""
+    half = call("cat > a.py")
+    half["function"]["arguments"] = half["function"]["arguments"][:-2]
+    turns = iter([answer("เขียนก่อน", tool_calls=[half]), answer("TASK_DONE")])
+    server.answer = lambda body: next(turns)
+    assert converse(load("qwen4", f"{server.url}/v1")) == []
+    *_, spoke, told = server.body["messages"]
+    assert spoke == {"role": "assistant", "content": "เขียนก่อน"}
+    assert "cut off" in told["content"] and TOOL.again in told["content"]
+
+
+def test_counting_for_ever_is_a_loop_too(server):
+    rows = "".join(f'"แก้ว","{number}","{number + 4}"\\n' for number in range(2000))
+    endless = call(rows)
+    parts = [endless["function"]["arguments"][at : at + 3] for at in range(0, len(rows), 3)]
+    pieces = [{**endless, "function": {"name": "", "arguments": part}} for part in parts]
+    server.answer = answer("แต่งข้อมูล", tool_calls=pieces)
+    reply = load("qwen4", f"{server.url}/v1").ask("sys", MESSAGES)
+    assert (reply.text, reply.cut) == ("แต่งข้อมูล", True) and reply.usage.output < 2000
+    few = "".join(f"{number} คูณ 7 ได้ {number * 7}\n" for number in range(60))
+    server.answer = answer(few)
+    assert load("qwen4", f"{server.url}/v1").ask("sys", MESSAGES).text == few.strip()
+
+
+def test_a_long_conversation_loses_its_thoughts_first(server):
+    server.answer = answer("ลอง", tool_calls=[call("ls")], reasoning_content="คิดนาน")
+    model, bodies = load("qwen4", f"{server.url}/v1"), []
 
     def play(body):
-        bodies.append(body)
-        return answer("", tool_calls=[call]) if "tools" in body else answer("")
+        bodies.append(body["messages"])
+        thinks = any("reasoning_content" in message for message in body["messages"])
+        server.status = 400 if thinks else 200
+        if thinks:
+            return {"error": {"message": "exceeds the available context size"}}
+        said = {"tool_calls": [call("ls")]} if len(body["messages"]) < 4 else {}
+        return answer("" if said else "TASK_DONE", reasoning_content="คิดนาน", **said)
 
     server.answer = play
-    assert BLOCK.findall(model.ask("sys", MESSAGES).text)[0][1] == "ls\n"
-    model.ask("sys", MESSAGES)
-    # ครั้งแรกถามสองรอบ หลังจากนั้นรู้แล้วว่าต้องบอกเครื่องมือตั้งแต่ต้น
-    assert ["tools" in body for body in bodies] == [False, True, True]
+    assert converse(model) == ["ls\n"]
+    assert [len(messages) for messages in bodies] == [2, 4, 4]
 
 
-def test_an_empty_reply_stays_empty_when_a_tool_does_not_help(server):
-    model = load("qwen3.6", f"{server.url}/v1")
-    bodies = []
-    server.answer = lambda body: bodies.append(body) or answer("")
-    assert [model.ask("sys", MESSAGES).text for _ in range(2)] == ["", ""]
-    assert ["tools" in body for body in bodies] == [False, True, False]
+def test_a_server_without_tools_gets_plain_text(server):
+    server.tools = False
+    turns = iter([answer("ดูก่อน\n```bash\nls\n```"), answer("TASK_DONE")])
+    server.answer = lambda body: next(turns)
+    model = load("old", f"{server.url}/v1")
+    assert model.manner is PLAIN
+    assert converse(model) == ["ls\n"]
+    assert "tools" not in server.body
+    assert [message["role"] for message in server.body["messages"][2:]] == ["assistant", "user"]
+
+
+def test_a_server_that_is_not_there_is_told_apart():
+    with pytest.raises(ModelError, match="ต่อ http.* ไม่ได้"):
+        load("x", "http://127.0.0.1:9/v1")
 
 
 XML = """ขอดูไฟล์ก่อน<tool_call><function=bash><parameter=command>

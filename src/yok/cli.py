@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import shutil
 import sys
 import time
 import webbrowser
 from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 from rich.text import Text
 
-from . import bugs, demo, demo_upgrade, exam, github, models, session, upgrade, web
+from . import bugs, demo, demo_upgrade, exam, github, models, session, teams, upgrade, web
 from .agents import ModelFor, Proof
 from .report import objections
 from .sandbox import SandboxError
@@ -74,7 +78,24 @@ def _fix(args: argparse.Namespace, console: Console) -> int:
     view = View(console, args.verbose)
     job = _job(args, repo, args.bug)
     model_for, approve = _model_for(args), _approver(args, view)
-    return _run(job, lambda: bugs.run(job, model_for, approve, view), view, args.web)
+    return _run(job, lambda: _solve(args, job, model_for, approve, view), view, args.web)
+
+
+def _solve(
+    args: argparse.Namespace,
+    job: bugs.BugJob,
+    model_for: ModelFor,
+    approve: bugs.Approve,
+    view: View,
+) -> session.Result:
+    if args.teams < 2:
+        return bugs.run(job, model_for, approve, view)
+    return teams.run(job, *_crowd(args), model_for, view)
+
+
+def _crowd(args: argparse.Namespace) -> tuple[int, int]:
+    """กี่ทีม และทำพร้อมกันกี่ทีม เซิร์ฟเวอร์ที่รันโมเดลเองมักตอบได้ทีละคน ถามพร้อมกันจะยิ่งช้า"""
+    return args.teams, 1 if args.base_url else args.teams
 
 
 def _upgrade(args: argparse.Namespace, console: Console) -> int:
@@ -149,7 +170,8 @@ def _exam(args: argparse.Namespace, console: Console) -> int:
     marks = []
     for task in chosen:
         console.rule(task.name, align="left")
-        marks.append(exam.sit(task, model_for, listen=View(console, args.verbose), **effort))
+        listen = View(console, args.verbose)
+        marks.append(exam.sit(task, model_for, listen=listen, crowd=_crowd(args), **effort))
         exam.save(marks, args.out / "exam.json")  # เก็บทุกข้อ หยุดกลางทางจะได้ไม่เสียของที่ทำไปแล้ว
     print(f"\n{exam.summary(marks)}")
     return 0
@@ -167,8 +189,54 @@ def _share(args: argparse.Namespace, console: Console) -> int:
 def _issue(args: argparse.Namespace, console: Console) -> int:
     repo, number = github.parse(args.issue)
     view = View(console, args.verbose)
+    if args.board:
+        return _board(args, view, github.read(repo, number))
+    if args.team:
+        return _team(args, view, github.read(repo, number))
     url = _handle_issue(args, view, repo, number, _approver(args, view))
     return 0 if url else 1
+
+
+def _board(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
+    """เปิดข้อความบอกความคืบหน้า ถ้าขอของใหม่ก็ตกลงชื่อกันก่อน แล้วบอก workflow ว่าต้องเปิดกี่เครื่อง"""
+    plan, names, number = "", [], ""
+    teams = [] if issue.thanks else [*range(1, args.board + 1)]
+    if teams:
+        try:
+            if issue.new and len(teams) > 1:
+                with github.checkout(issue) as folder:
+                    job = _job(args, issue.place(folder), issue.text)
+                    plan, names = bugs.plan(job, _model_for(args)("planner"), view)
+        except Exception as error:
+            github.comment(issue, f"ยังไม่ได้เริ่ม\n\n```\n{error}\n```")
+            raise
+        number = github.open_board(issue, args.board, plan, names)
+    with Path(os.environ.get("GITHUB_OUTPUT", os.devnull)).open("a", encoding="utf-8") as output:
+        output.write(f"teams={teams}\nboard={number}\n")
+    return 0
+
+
+def _team(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
+    """ทำ issue นี้ในฐานะทีมเดียว เก็บงานไว้ให้อีกเครื่องเอาไปสอบไขว้"""
+    board, names = None, []
+    if args.progress:
+        board = github.Board(issue.repo, args.progress, args.team, args.enough)
+        names = github.agreed(issue, args.progress)
+
+    def listen(event: dict[str, Any]) -> None:
+        view(event)
+        if board:
+            board(event)
+
+    with github.checkout(issue) as folder:
+        job = _job(args, issue.place(folder), bugs.agree(issue.text, names))
+        job = replace(job, number=args.team, new=issue.new)
+        try:
+            with board.waiting() if board else nullcontext():
+                view.finish(bugs.run(job, _model_for(args), bugs.unasked, listen))
+        except github.Enough as reason:
+            view.console.print(str(reason))
+    return 0
 
 
 def _watch(args: argparse.Namespace, console: Console) -> int:
@@ -181,7 +249,7 @@ def _watch(args: argparse.Namespace, console: Console) -> int:
                 continue
             seen.add(key)  # จดก่อนทำ ถ้าล้มจะได้ไม่วนทำอันเดิมไม่รู้จบ
             try:
-                _handle_issue(args, View(console, args.verbose), args.repo, number, lambda _: "")
+                _handle_issue(args, View(console, args.verbose), args.repo, number, bugs.unasked)
             except (session.JobError, SandboxError, models.ModelError, github.GitHubError) as error:
                 console.print(Text(f"{key}: {error}", "red"))
         if args.once:
@@ -199,11 +267,15 @@ def _handle_issue(
         if args.comment:
             github.comment(issue, text)
 
-    tell("รับเรื่องแล้ว กำลังทำอยู่")
+    if not args.judge:
+        tell("รับเรื่องแล้ว กำลังทำอยู่")
     try:
-        with github.checkout(repo) as folder:
-            job = _job(args, issue.place(folder), issue.text)
-            result = bugs.run(job, _model_for(args), approve, view)
+        with github.checkout(issue) as folder:
+            job = replace(_job(args, issue.place(folder), issue.text), new=issue.new)
+            if args.judge:
+                result = teams.judge(job, _folders(args.judge), view)
+            else:
+                result = _solve(args, job, _model_for(args), approve, view)
             view.finish(result)
             url = github.open_pull_request(folder, issue, result.folder) if result.winner else ""
     except KeyboardInterrupt:
@@ -215,9 +287,25 @@ def _handle_issue(
     if not url:
         tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *objections(result)]))
         return ""
-    tell(f"แก้แล้ว [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{github.story(result.folder)}")
+    doubt = " แต่ยังไม่มั่นใจ" if result.cross and not result.cross.sure else ""
+    more = "ถ้ายังไม่ใช่หรืออยากได้อะไรเพิ่ม ตอบในนี้ได้เลย"
+    story = github.story(result.folder)
+    done = "ทำให้แล้ว" if issue.new else "แก้แล้ว"
+    tell(f"{done}{doubt} [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{story}\n\n{more}")
     view.console.print(Text(f"เปิดดูได้ที่ {url}", "bold green"))
     return url
+
+
+def _folders(place: Path) -> dict[int, Path]:
+    """งานของแต่ละทีมที่โหลดมาไว้ใน place ชื่อโฟลเดอร์มีเลขของทีม เช่น team-2"""
+    found = {}
+    for trace in sorted(place.rglob("trace.jsonl")):
+        # ถ้าเสร็จทีมเดียว GitHub จะวางของไว้ใน place เลย ไม่มีโฟลเดอร์ของทีม
+        number = re.search(r"team-(\d+)$", trace.relative_to(place).parts[0])
+        found[int(number[1]) if number else 1] = trace.parent
+    if not found:
+        raise session.JobError(f"ไม่มีงานของทีมไหนอยู่ใน {place}")
+    return dict(sorted(found.items()))
 
 
 def _job(args: argparse.Namespace, repo: Path, bug: str) -> bugs.BugJob:
@@ -227,6 +315,7 @@ def _job(args: argparse.Namespace, repo: Path, bug: str) -> bugs.BugJob:
     return bugs.BugJob(
         repo=repo,
         bug=bug,
+        new=getattr(args, "new", False),
         test=args.test,
         protect=tuple(protect),
         image=args.image,
@@ -238,9 +327,13 @@ def _job(args: argparse.Namespace, repo: Path, bug: str) -> bugs.BugJob:
 
 def _effort(args: argparse.Namespace) -> dict[str, Any]:
     """ตัวเลือกที่ทุกงานมีเหมือนกัน"""
+    # ทีมหนึ่งมีตัวจับผิดอยู่แล้วเสมอ รอบเดียวพอ เพราะเดี๋ยวเทสต์ของทีมอื่นมาช่วยดูอีก
+    in_teams = getattr(args, "teams", 1) > 1 or getattr(args, "team", None)
+    rounds = CRITIC_ROUNDS if args.critic or args.beast else 0
     return {
         "racers": args.racers or (BEAST if args.beast else 1),
-        "critic_rounds": CRITIC_ROUNDS if args.critic or args.beast else 0,
+        "critic_rounds": 1 if in_teams else rounds,
+        "review_tokens": args.review_tokens,
         "max_steps": args.max_steps,
         "token_budget": args.token_budget,
         "out": args.out,
@@ -262,11 +355,11 @@ def _model_for(args: argparse.Namespace) -> ModelFor:
     return pick
 
 
-def _approver(args: argparse.Namespace, view: View) -> Callable[[Proof], str]:
-    def approve(proof: Proof) -> str:
+def _approver(args: argparse.Namespace, view: View) -> bugs.Approve:
+    def approve(proof: Proof) -> str | None:
         view.show_proof(proof)
         if args.yes:
-            return ""
+            return None
         view.console.print("\nเทสต์นี้ตรงกับบั๊กที่หมายถึงไหม")
         view.console.print("กด Enter ถ้าใช่  พิมพ์บอกถ้าอยากให้แก้  หรือพิมพ์ q เพื่อเลิก", style="dim")
         try:
@@ -291,7 +384,7 @@ def _wait() -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="yok", description="ให้ AI แก้บั๊กหรืออัปเกรด .NET โดยพิสูจน์ได้ว่าถูก"
+        prog="yok", description="ให้ AI แก้บั๊ก เพิ่มของใหม่ หรืออัปเกรด .NET โดยพิสูจน์ได้ว่าถูก"
     )
     commands = parser.add_subparsers(required=True, metavar="คำสั่ง")
 
@@ -314,13 +407,28 @@ def _parser() -> argparse.ArgumentParser:
     )
     team.add_argument("--max-steps", type=int, default=30, help="จำนวนรอบสูงสุดของแต่ละตัว")
     team.add_argument(
+        "--review-tokens",
+        type=int,
+        default=0,
+        metavar="N",
+        help="ให้ตัวจับผิดเขียนได้กี่ token ต่อรอบ ใช้ตอนโมเดลรันบน CPU ซึ่งเขียนช้า ปกติไม่จำกัด",
+    )
+    team.add_argument(
         "--token-budget",
         type=int,
         default=0,
         help=f"เพดาน token ของทั้งงาน ปกติคือ {session.TOKENS_PER_RACER:,} ต่อตัวที่แข่ง",
     )
 
-    work = argparse.ArgumentParser(add_help=False, parents=[team])
+    crowd = argparse.ArgumentParser(add_help=False)
+    crowd.add_argument(
+        "--teams",
+        type=int,
+        default=1,
+        help="ให้กี่ทีมทำงานเดียวกันโดยไม่เห็นกัน แล้วเอาเทสต์ของทุกทีมมาสอบไขว้ ทุกทีมมีตัวจับผิดของตัวเอง",
+    )
+
+    work = argparse.ArgumentParser(add_help=False, parents=[team, crowd])
     work.add_argument("--test", default="", help="คำสั่งรันเทสต์ทั้งหมด ไม่ใส่ก็ได้ AI จะหาเอง")
     work.add_argument(
         "--protect", nargs="*", metavar="PATH", help="ที่ที่ห้ามคนแก้แตะ ปกติคือ tests กับ test"
@@ -345,6 +453,13 @@ def _parser() -> argparse.ArgumentParser:
     fix.add_argument("--yes", action="store_true", help="ไม่ต้องถามก่อนใช้เทสต์ที่ AI เขียน")
     fix.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
     fix.set_defaults(action=_fix)
+
+    add = commands.add_parser("add", parents=[out, look, work], help="เพิ่มของใหม่ใน repo")
+    add.add_argument("repo", type=Path, help="โฟลเดอร์ของ repo")
+    add.add_argument("bug", metavar="wish", help="เล่าว่าอยากได้อะไร เช่น 'คูปองลด 50 บาทเมื่อซื้อครบ 300'")
+    add.add_argument("--yes", action="store_true", help="ไม่ต้องถามก่อนใช้เทสต์ที่ AI เขียน")
+    add.add_argument("--web", action="store_true", help="เปิดหน้าเว็บดูสดไปด้วย")
+    add.set_defaults(action=_fix, new=True)
 
     lift = commands.add_parser(
         "upgrade",
@@ -403,7 +518,9 @@ def _parser() -> argparse.ArgumentParser:
     share.set_defaults(action=_share)
 
     test = commands.add_parser(
-        "exam", parents=[out, look, team], help="ให้ AI ทำโจทย์ที่มีเฉลย วัดว่าโมเดลไหนเก่งแค่ไหน"
+        "exam",
+        parents=[out, look, team, crowd],
+        help="ให้ AI ทำโจทย์ที่มีเฉลย วัดว่าโมเดลไหนเก่งแค่ไหน",
     )
     test.add_argument("task", nargs="*", help="ชื่อข้อ ไม่ใส่คือทำทุกข้อ")
     test.add_argument(
@@ -417,6 +534,14 @@ def _parser() -> argparse.ArgumentParser:
     issue.add_argument("issue", help="เช่น owner/repo#12 หรือลิงก์ของ issue")
     issue.add_argument("--yes", action="store_true", help="ไม่ต้องถามก่อนใช้เทสต์ที่ AI เขียน")
     issue.add_argument("--comment", action="store_true", help="ตอบความคืบหน้าไว้ใน issue ด้วย")
+    # ขั้นย่อยที่ workflow ใช้แบ่งงานให้หลายเครื่อง
+    issue.add_argument("--board", type=int, metavar="N", help="เปิดข้อความบอกความคืบหน้าของ N ทีม")
+    issue.add_argument("--team", type=int, metavar="K", help="ทำในฐานะทีมที่ K แล้วเก็บงานไว้")
+    issue.add_argument("--progress", metavar="ID", help="เลขของข้อความที่ใช้บอกความคืบหน้า")
+    issue.add_argument(
+        "--enough", type=int, default=0, metavar="N", help="หยุดเมื่อมีทีมอื่นเสร็จแล้ว N ทีม ใช้กับ --team"
+    )
+    issue.add_argument("--judge", type=Path, metavar="DIR", help="สอบไขว้งานของทุกทีมใน DIR แล้วส่ง")
     issue.set_defaults(action=_issue)
 
     watch = commands.add_parser(
@@ -427,7 +552,7 @@ def _parser() -> argparse.ArgumentParser:
     watch.add_argument("--every", type=int, default=60, help="เช็กทุกกี่วินาที")
     watch.add_argument("--once", action="store_true", help="เช็กรอบเดียวแล้วจบ")
     watch.add_argument("--comment", action="store_true", help="ตอบความคืบหน้าไว้ใน issue ด้วย")
-    watch.set_defaults(action=_watch)
+    watch.set_defaults(action=_watch, judge=None)
     return parser
 
 

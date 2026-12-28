@@ -33,6 +33,9 @@
       .copy-3 {
         --copy: #d2e5f5;
       }
+      .copy-4 {
+        --copy: #f6d6ae;
+      }
 
       * {
         box-sizing: border-box;
@@ -208,7 +211,7 @@
       }
       .lane {
         display: grid;
-        grid-template-columns: 14rem 1fr;
+        grid-template-columns: 16rem 1fr;
         align-items: center;
         gap: 0 1rem;
         width: 100%;
@@ -456,6 +459,7 @@
         line-height: 1.45;
       }
       .checks code,
+      td code,
       dd code,
       p code {
         font: 0.875rem/1.5 var(--code);
@@ -515,6 +519,92 @@
         font-weight: 600;
         text-align: center;
       }
+
+      /* ตารางสอบไขว้: หนึ่งคอลัมน์คือคำตอบของหนึ่งทีม ใช้สีสำเนาของทีมนั้น */
+      .cross {
+        width: 100%;
+        margin-top: 0.5rem;
+        border-collapse: collapse;
+      }
+      .cross th,
+      .cross td {
+        padding: 0.45rem 0;
+        border-bottom: 1px solid var(--rule);
+        font-weight: 400;
+        text-align: left;
+        vertical-align: top;
+      }
+      .cross .cell {
+        width: 2.35rem;
+        background: var(--copy);
+        border-bottom-color: var(--sheet);
+        text-align: center;
+      }
+      .cross thead .cell {
+        font-weight: 600;
+      }
+      .cross .cell.won {
+        box-shadow:
+          inset 2px 0 0 var(--ink),
+          inset -2px 0 0 var(--ink);
+      }
+      .cross thead .cell.won {
+        box-shadow:
+          inset 2px 0 0 var(--ink),
+          inset -2px 0 0 var(--ink),
+          inset 0 2px 0 var(--ink);
+      }
+      .cross tbody tr:last-child .cell.won {
+        box-shadow:
+          inset 2px 0 0 var(--ink),
+          inset -2px 0 0 var(--ink),
+          inset 0 -2px 0 var(--ink);
+      }
+      .cross td:last-child,
+      .cross th:last-child {
+        padding-left: 0.9rem;
+        line-height: 1.45;
+        overflow-wrap: anywhere; /* คำสั่งยาวๆ ต้องไม่ดันหน้าให้กว้างกว่ามือถือ */
+      }
+      .cross .box {
+        position: relative;
+        display: inline-block;
+        left: 0;
+        top: 0.15rem;
+        background: #fff9;
+      }
+      .cross details {
+        margin-top: 0;
+      }
+      /* เทสต์ที่ทุกคำตอบผ่านหรือที่ไม่นับ ไม่มีอะไรให้ตัดสิน ย่อไว้ให้แถวที่เห็นไม่ตรงกันเด่นขึ้นมา */
+      .cross :is(.agreed, .ignored):not(:has(details[open])) :is(.note, .why) {
+        display: -webkit-box;
+        overflow: hidden;
+        clip-path: inset(0 0 0.1em); /* กันวรรณยุกต์ของบรรทัดที่ซ่อนไว้โผล่ขึ้นมา */
+        line-height: 1.6;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: var(--lines, 2);
+      }
+      .cross .why {
+        --lines: 4;
+      }
+      .cross .ignored {
+        color: var(--soft);
+      }
+      .cross .ignored .box {
+        opacity: 0.35;
+      }
+      .whose {
+        display: inline-block;
+        margin-right: 0.45rem;
+        padding: 0 0.45rem;
+        background: var(--copy);
+      }
+      .steps .part {
+        padding-left: 0;
+        font-weight: 600;
+      }
+
       del,
       ins {
         padding: 0 0.25rem;
@@ -604,6 +694,13 @@
           display: block;
           line-height: 1.3;
         }
+        .cross .cell {
+          width: 1.9rem;
+        }
+        .cross td:last-child,
+        .cross th:last-child {
+          padding-left: 0.6rem;
+        }
       }
       @media (prefers-reduced-motion: reduce) {
         .stamp.fresh {
@@ -686,6 +783,7 @@
           task: "อาการ",
           summary: "สาเหตุ",
           done: "ซ่อมแล้ว",
+          made: "สิ่งที่แก้",
           first: "คนเขียนเทสต์",
           waiting: "รอเทสต์ก่อน",
           passed: "เทสต์ผ่านในสำเนาสะอาด",
@@ -695,15 +793,39 @@
           task: "งาน",
           summary: "สรุป",
           done: "ยกเครื่องแล้ว",
+          made: "สิ่งที่แก้",
           first: "เว็บเดิม",
           waiting: "รอจดของเดิมก่อน",
           passed: "ทุกคำขอผ่านในสำเนาสะอาด",
         },
+        add: {
+          title: "ใบสั่งทำเพิ่ม",
+          task: "อยากได้",
+          summary: "สิ่งที่ทำ",
+          done: "ทำเสร็จแล้ว",
+          made: "โค้ดที่ทำ",
+          first: "คนเขียนเทสต์",
+          waiting: "รอเทสต์ก่อน",
+          passed: "เทสต์ผ่านในสำเนาสะอาด",
+        },
+        plan: {
+          title: "ใบวางแผน",
+          task: "อยากได้",
+          summary: "สิ่งที่จะได้",
+          done: "วางแผนแล้ว",
+          first: "คนวางแผน",
+        },
       };
       const words = () => KINDS[events[0].kind] ?? KINDS.bug;
 
+      // หลายทีมทำงานเดียวกัน หนึ่งเลนคือหนึ่งทีม มีทั้งคนเขียนเทสต์ คนแก้ และตัวจับผิด
+      const teams = () => events[0].teams ?? [];
+      const copyOf = (number) => `copy-${number ? ((number - 1) % (teams().length ? 4 : 3)) + 1 : 0}`;
+      const titleOf = (number) => (number ? `${teams().length ? "ทีม" : "ตัวที่"} ${number}` : roleOf(0));
+      const roleOf = (number) => (teams().length && !number ? "คนวางแผน" : (words().first ?? "คนเขียนเทสต์"));
+
       const last = () => events[events.length - 1];
-      const over = () => ["finish", "error"].includes(last()?.event) || silent();
+      const over = () => (last()?.actor === "job" && ["finish", "error"].includes(last().event)) || silent();
       // ถ้ากำลังรอคนยืนยันเทสต์อยู่ เงียบนานแค่ไหนก็ไม่ถือว่าหยุด
       const silent = () =>
         last().event !== "proof" &&
@@ -718,7 +840,7 @@
 
       /* สรุปสถานะ ณ เวลาหนึ่ง จากเหตุการณ์ทั้งหมดที่เกิดก่อนเวลานั้น */
       function summarize(until) {
-        const state = { lanes: new Map(), seen: 0 };
+        const state = { lanes: new Map(), rows: [], seen: 0 };
         const lane = (number) => {
           if (!state.lanes.has(number)) {
             state.lanes.set(number, { number, clock: until, segments: [], marks: [], events: [] });
@@ -726,11 +848,17 @@
           return state.lanes.get(number);
         };
         // จองเลนให้ครบทุกตัวตั้งแต่แรก หน้าจะได้ไม่ขยับตอนตัวใหม่เริ่มทำ
-        if (events.some((event) => ["tester", "past"].includes(event.actor))) lane(0);
-        for (let number = 1; number <= events[0].racers; number += 1) lane(number);
+        if (events.some((event) => ["tester", "past", "planner"].includes(event.actor))) lane(0);
+        const racers = events[0].kind === "plan" ? 0 : events[0].racers;
+        const numbers = teams().length ? teams() : Array.from({ length: racers }, (_, place) => place + 1);
+        for (const number of numbers) lane(number);
         for (const event of events) {
           if (event.t > until) break;
           state.seen += 1;
+          if (event.event === "row") {
+            state.rows.push(event);
+            continue;
+          }
           if (event.actor === "job") {
             state[event.event] = event;
             continue;
@@ -747,7 +875,7 @@
           mine.clock = event.t;
           mine.events.push(event);
           if (event.event === "caught") mine.marks.push({ t: event.t, good: false });
-          if (event.event === "verify" && !critic) {
+          if (event.event === "verify" && !critic && !unreadable(event)) {
             const caught = mine.events[mine.events.length - 2]?.event === "caught";
             if (!caught) mine.marks.push({ t: event.t, good: event.ok });
           }
@@ -757,29 +885,37 @@
       }
 
       function nameOf(actor) {
-        const [role, number] = actor.split("-");
-        return { fixer: `ตัวที่ ${number}`, critic: "ตัวจับผิด" }[role] ?? words().first;
+        const role = actor.split("-")[0];
+        if (role === "fixer") return teams().length ? "คนแก้" : titleOf(numberOf(actor));
+        return { critic: "ตัวจับผิด", planner: "คนวางแผน" }[role] ?? words().first;
       }
 
       function statusOf(lane, state) {
         const event = lane.events[lane.events.length - 1];
-        if (!event) return { text: lane.number ? words().waiting : "กำลังเริ่ม", tone: "" };
+        if (!event) {
+          if (state.finish || state.error) return { text: "ไม่ได้ส่งงาน", tone: "bad" };
+          return { text: lane.number && !teams().length ? words().waiting : "กำลังเริ่ม", tone: "" };
+        }
+        const won = wonBy(lane, state);
+        const chosen = won ? "เลือกอันนี้ " : "";
+        if (event.event === "error") return { text: `${chosen}หยุดกลางทาง`, tone: "bad" };
         if (lane.end) {
-          if (!lane.end.solved) return { text: "ไม่ผ่าน", tone: "bad" };
-          const won = state.finish?.winner === lane.end.actor;
+          if (!lane.end.solved) return { text: `${chosen}ไม่ผ่าน`, tone: "bad" };
           const missed = missedBy(lane, state).length;
+          const lost = teams().length ? ` ตก ${missed} เทสต์` : ` พลาด ${missed} เรื่อง`;
           return {
-            text: `${won ? "ชนะ " : ""}แก้ ${lane.end.lines} บรรทัด${missed ? ` พลาด ${missed} เรื่อง` : ""}`,
+            text: `${chosen}แก้ ${lane.end.lines} บรรทัด${missed ? lost : ""}`,
             tone: won ? "good" : missed ? "bad" : "",
           };
         }
         if (event.event === "visiting") return { text: "กำลังเดินดูทุกหน้า", tone: "", kind: "run" };
         if (event.event === "pages") return { text: `จดคำตอบไว้ ${event.pages.length} คำขอ`, tone: "" };
-        if (lane.number === 0 && event.event === "verify" && event.ok)
-          return { text: "เทสต์พร้อมแล้ว", tone: "" };
-        if (state.finish || state.error) return { text: "หยุด", tone: "" };
+        if (isTester(event) && event.event === "verify" && event.ok)
+          return { text: event.actor === "planner" ? "วางแผนแล้ว" : "เทสต์พร้อมแล้ว", tone: "" };
+        if (state.finish || state.error) return { text: `${chosen}หมดเวลาก่อน`, tone: "bad" };
         if (event.event === "caught") return { text: "โดนจับผิด กำลังแก้", tone: "bad", kind: "think" };
         if (event.event === "proof") return { text: "รอคนยืนยันเทสต์", tone: "", kind: "check" };
+        if (teams().length && isTester(event)) return { text: "กำลังเขียนเทสต์", tone: "", kind: "think" };
         if (event.event === "passed" || event.actor.startsWith("critic")) {
           return { text: "ตัวจับผิดกำลังหาที่ผิด", tone: "bad", kind: "think", critic: true };
         }
@@ -792,14 +928,22 @@
         return { text: "กำลังคิด", tone: "", kind: "think" };
       }
 
-      // เรื่องที่ตัวจับผิดของตัวอื่นเจอ แล้วตัวนี้ไม่ผ่านตอนสอบซ้ำ
-      const missedBy = (lane, state) => state.finish?.missed?.[`fixer-${lane.number}`] ?? [];
+      // งานไม่ได้ผิด แค่ขอให้เขียนข้อความใหม่เป็นภาษาไทย
+      const unreadable = (event) => event.output.startsWith("The person who asked reads Thai and");
+      const isTester = (event) => /^(tester|planner)/.test(event.actor);
+      const wonBy = (lane, state) =>
+        Boolean(state.finish?.winner) && numberOf(state.finish.winner) === lane.number;
+
+      // เรื่องที่ตัวจับผิดของตัวอื่นหรือเทสต์ของทีมอื่นเจอ แล้วตัวนี้ไม่ผ่านตอนสอบซ้ำ
+      const missedBy = (lane, state) =>
+        state.finish?.missed?.[`${teams().length ? "team" : "fixer"}-${lane.number}`] ?? [];
 
       /* ---- ผลเทียบกับเว็บเดิม อ่านจากข้อความที่คำสั่ง pages พิมพ์ ---- */
 
       const REQUEST = /^((GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|FORM) \/|DATA )/;
 
-      function comparison(text) {
+      function comparison(output) {
+        const text = output.split("\n\nKnown to cause this, from ")[0]; // ที่เหลือบอกแค่ AI
         const head = text.match(/^(\d+) of (\d+) requests get the same answer/m);
         if (!head) {
           const broken = text.match(/^(dotnet publish .* failed|The site (?:stopped|opened)[^\n]*):\n(.*)/m);
@@ -900,7 +1044,7 @@
 
       function drawForm(state) {
         const { start, finish, error, suite } = state;
-        const proof = proofOf(state);
+        const proof = !teams().length && proofOf(state.lanes.get(0));
         const when = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short" });
         $("date").textContent = when.format(new Date(start.started));
         const { title, task, summary, done } = words();
@@ -911,7 +1055,8 @@
         const past = state.lanes.get(0)?.events.find((event) => event.event === "pages");
         const disputes = disputesOf(finish?.winner && state.lanes.get(numberOf(finish.winner)));
         let stamp = null;
-        if (finish) stamp = finish.solved ? [done, "good"] : ["ยังไม่ผ่าน", "bad"];
+        if (finish?.solved && finish.sure === false) stamp = ["ยังไม่มั่นใจ", "bad"];
+        else if (finish) stamp = finish.solved ? [done, "good"] : ["ยังไม่ผ่าน", "bad"];
         else if (error || (at === null && silent())) stamp = ["หยุดกลางทาง", "bad"];
         const key = stamp ? `${id}/${stamp[0]}` : "";
         const fresh = key && key !== stamped ? " fresh" : "";
@@ -924,6 +1069,8 @@
             start.note && row("หมายเหตุ", start.note),
             row("repo", start.repo),
             !start.note && models.length > 0 && row("โมเดล", models.join(", ")),
+            teams().length > 0 && row("ใครทำ", `${teams().length} ทีม ต่างคนต่างทำ ไม่เห็นงานของกัน`),
+            finish?.solved && state.teams && row("มั่นใจไหม", ...verdict(state)),
             past &&
               row(
                 "เทียบกับ",
@@ -948,6 +1095,19 @@
           ].filter(Boolean),
         );
         if (stamp) $("form").append(el("span", { className: `stamp ${stamp[1]}${fresh}` }, stamp[0]));
+      }
+
+      /* คำตอบที่เลือกผ่านเทสต์ของทุกทีมไหม */
+      function verdict({ teams: exam, rows, finish, void: ignored }) {
+        const place = exam.able.indexOf(numberOf(finish.winner));
+        const asked = rows.filter((row) => exam.tests[row.test].team && !ignored?.tests[row.test]);
+        const passed = asked.filter((row) => row.passed[place]).length;
+        const writers = new Set(asked.map((row) => exam.tests[row.test].team)).size;
+        if (finish.sure) return [`มั่นใจ ผ่านเทสต์ทั้ง ${asked.length} อันที่ ${writers} ทีมเขียน`];
+        if (writers < 2) return ["ยัง เพราะมีเทสต์ของทีมเดียว ไม่มีใครช่วยยืนยัน", "warn"];
+        if (passed === asked.length && finish.doubts?.length)
+          return [rich(`ยัง ผ่านทุกเทสต์แล้ว แต่${finish.doubts.join(" และ")}`), "warn"];
+        return [`ยัง เพราะผ่าน ${passed} จาก ${asked.length} เทสต์ที่ ${writers} ทีมเขียน ดูในตารางว่าใครถูก`, "warn"];
       }
 
       function drawLanes(state, until, shown) {
@@ -976,11 +1136,15 @@
           );
           const caught = lane.events.filter((event) => event.event === "caught").length;
           const extra = lane.end && caught ? ` โดนจับผิด ${caught} ครั้ง` : "";
-          const title = lane.number ? `ตัวที่ ${lane.number}` : words().first;
           const node = el(
             "button",
-            { type: "button", className: `lane copy-${lane.number ? ((lane.number - 1) % 3) + 1 : 0}` },
-            el("span", {}, el("b", {}, title), el("small", { className: status.tone }, status.text + extra)),
+            { type: "button", className: `lane ${copyOf(lane.number)}` },
+            el(
+              "span",
+              {},
+              el("b", {}, titleOf(lane.number)),
+              el("small", { className: status.tone }, status.text + extra),
+            ),
             track,
           );
           node.setAttribute("aria-pressed", String(lane.number === shown));
@@ -992,11 +1156,51 @@
         if (focused !== undefined) nodes.find((node) => node.dataset.lane === focused)?.focus();
       }
 
-      const proofOf = (state) =>
-        state.lanes
-          .get(0)
-          ?.events.filter((event) => event.event === "proof")
-          .pop();
+      const proofOf = (lane) => lane?.events.filter((event) => event.event === "proof").pop();
+
+      /* ผลสอบไขว้: หนึ่งแถวคือหนึ่งเทสต์ หนึ่งคอลัมน์คือคำตอบของหนึ่งทีม */
+      function crossTable(state) {
+        const { able, tests } = state.teams;
+        const chosen = state.finish?.winner && numberOf(state.finish.winner);
+        const kind = (number) => `cell ${copyOf(number)}${number === chosen ? " won" : ""}`;
+        const head = able.map((number) =>
+          el("th", { className: kind(number), scope: "col", ariaLabel: `คำตอบของทีม ${number}` }, `${number}`),
+        );
+        const body = tests.map((test, index) => {
+          const passed = state.rows.find((row) => row.test === index)?.passed;
+          const cells = able.map((number, place) => {
+            const mark = { true: "same", false: "changed", null: "" }[passed?.[place]] ?? "";
+            const label = { same: "ผ่าน", changed: "ไม่ผ่าน", "": passed ? "รันไม่ได้" : "ยังไม่ได้สอบ" }[mark];
+            const box = el("span", { className: `box ${mark}`, role: "img", ariaLabel: label });
+            return el("td", { className: kind(number) }, box);
+          });
+          const whose = test.team
+            ? el("span", { className: `whose ${copyOf(test.team)}` }, `ทีม ${test.team}`)
+            : null;
+          const shown = test.patch && fold(`test/${index}`, "ดูเทสต์", diff(test.patch, true));
+          const reason = state.void?.tests[index];
+          const ignored =
+            reason &&
+            el("p", { className: "why" }, "ไม่นับ เพราะไม่มีใครผ่าน และคนแก้ในทีมนี้บอกว่าเทสต์ผิด: ", rich(reason));
+          const look = reason ? "ignored" : passed?.every((ok) => ok) ? "agreed" : "";
+          const row = el("tr", { className: look }, cells);
+          row.append(el("td", {}, el("div", { className: "note" }, whose, rich(test.note)), ignored, shown));
+          return row;
+        });
+        const corner = el("th", { scope: "col" }, "เทสต์");
+        return el(
+          "div",
+          {},
+          el("h2", {}, "สอบไขว้"),
+          el("p", {}, "หนึ่งแถวคือหนึ่งเทสต์ หนึ่งช่องตั้งคือคำตอบของหนึ่งทีม"),
+          el(
+            "table",
+            { className: "cross" },
+            el("thead", {}, el("tr", {}, head, corner)),
+            el("tbody", {}, body),
+          ),
+        );
+      }
 
       /* ใบตรวจของเลนที่ดูอยู่ ณ เวลานั้น */
       function checklist(lane, state) {
@@ -1086,23 +1290,30 @@
 
       function drawEvidence(state, lane) {
         const parts = [checklist(lane, state)].filter(Boolean);
+        if (state.teams) parts.push(crossTable(state));
         const winner = state.finish?.winner && state.lanes.get(numberOf(state.finish.winner));
-        if (winner) parts.push(el("div", {}, el("h2", {}, "สิ่งที่แก้"), diff(winner.end.patch)));
-        const proof = proofOf(state);
+        if (teams().length && lane.end?.patch) {
+          const title = lane === winner ? words().made : `${words().made}ของทีม ${lane.number}`;
+          parts.push(el("div", {}, el("h2", {}, title), diff(lane.end.patch)));
+        } else if (winner) {
+          parts.push(
+            el("div", {}, el("h2", {}, words().made), diff(winner.end?.patch ?? state.finish.patch)),
+          );
+        }
+        const proof = proofOf(teams().length ? lane : state.lanes.get(0));
         if (proof) {
           parts.push(
             el(
               "div",
               {},
-              el("h2", {}, "เทสต์ที่จับบั๊กนี้"),
+              el("h2", {}, teams().length ? `เทสต์ของทีม ${lane.number}` : "เทสต์ที่จับบั๊กนี้"),
               diff(proof.patch, true),
               fold(`proof/${proof.t}`, "ผลตอนยังไม่แก้", el("pre", {}, proof.output)),
             ),
           );
         }
-        const caught = [...state.lanes.values()].flatMap((lane) =>
-          lane.events.filter((event) => event.event === "caught"),
-        );
+        const reviewed = teams().length ? [lane] : [...state.lanes.values()];
+        const caught = reviewed.flatMap((lane) => lane.events.filter((event) => event.event === "caught"));
         if (caught.length) {
           parts.push(
             el(
@@ -1126,8 +1337,7 @@
 
       function drawSteps(lane, state) {
         if (!lane.events.length) {
-          const title = lane.number ? `ตัวที่ ${lane.number}` : words().first;
-          return $("steps").replaceChildren(el("h2", {}, title), el("p", {}, "ยังไม่เริ่ม"));
+          return $("steps").replaceChildren(el("h2", {}, titleOf(lane.number)), el("p", {}, "ยังไม่เริ่ม"));
         }
         const rows = lane.events
           .map((event, index) => step(event, lane.events[index - 1], lane.events[index + 1], state))
@@ -1135,7 +1345,7 @@
         const begin = lane.events.find((event) => event.event === "begin");
         $("steps").replaceChildren(
           ...[
-            el("h2", {}, begin ? `${nameOf(begin.actor)} ทำอะไรบ้าง` : words().first),
+            el("h2", {}, begin ? `${titleOf(lane.number)} ทำอะไรบ้าง` : words().first),
             begin && !state.start.note && el("p", {}, `โมเดล ${begin.model}`),
             el("ol", { className: "steps" }, rows),
           ].filter(Boolean),
@@ -1180,6 +1390,10 @@
                 ),
             );
           }
+          case "begin":
+            return teams().length && !critic ? el("li", { className: "part" }, nameOf(event.actor)) : null;
+          case "error":
+            return line("bad", `หยุดเพราะ ${event.message}`);
           case "passed":
             return line("good", `${words().passed} ส่งต่อให้ตัวจับผิด`);
           case "caught":
@@ -1199,29 +1413,26 @@
           case "bad_format":
             return line("", "ตอบผิดรูปแบบ เลยขอให้ตอบใหม่");
           case "proof":
-            return line("", "ส่งเทสต์ให้คนดู");
+            return line("", "ได้เทสต์ที่ล้มเพราะเรื่องนี้แล้ว");
           case "answer":
-            return line(
-              event.wish ? "" : "good",
-              event.wish ? `คนขอให้แก้: ${event.wish}` : "คนยืนยันแล้วว่าตรงกับบั๊ก",
-            );
+            if (event.wish) return line("", `คนขอให้แก้: ${event.wish}`);
+            return event.asked ? line("good", "คนยืนยันแล้วว่าตรงกับที่หมายถึง") : null;
           case "visiting":
             return line("", `เปิดเว็บเดิมบน ${event.version} แล้วเดินดูทุกหน้ากับลองส่งทุกฟอร์ม`);
           case "pages":
             return line("good", `จดคำตอบไว้ ${event.pages.length} คำขอ รุ่นใหม่ต้องตอบให้เหมือน`);
           case "verify":
             if (event.ok)
-              return critic || state.start.critic || event.actor === "tester"
-                ? null
-                : line("good", words().passed);
+              return critic || state.start.critic || isTester(event) ? null : line("good", words().passed);
             if (before?.event === "caught" || before?.event === "answer") return null;
             if (event.output.startsWith("Both versions give the same"))
               return line("critic", "สองรุ่นตอบเหมือนกันหมด ต้องลองอย่างอื่น");
+            if (unreadable(event)) return line("", "ตอบมาไม่ใช่ภาษาไทยล้วน เลยขอให้เขียนใหม่");
             return line("bad", "บอกว่าเสร็จ แต่ยังไม่ผ่านการตรวจ", fold(key, "เหตุผล", outcome(event.output)));
           case "end":
             return line(
               event.solved ? "good" : "bad",
-              event.solved ? `เสร็จ แก้ไป ${event.lines} บรรทัด` : "หมดโควตาก่อนแก้ได้",
+              event.solved ? `เสร็จ แก้ไป ${event.lines} บรรทัด` : "ครบจำนวนรอบก่อนแก้ได้",
             );
           default:
             return null;
@@ -1230,7 +1441,7 @@
 
       const prose = (text) =>
         text
-          .replace(/^[ \t>*-]*(TEST|SUITE|WHY|DISPUTE|TRY):.*$/gm, "")
+          .replace(/^[ \t>*-]*(TEST|SUITE|WHY|DISPUTE|TRY|NAME):.*$/gm, "")
           .replace(/^[ \t]*TASK_DONE[ \t]*$/gm, "")
           .replace(/\n{3,}/g, "\n\n")
           .trim();

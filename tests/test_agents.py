@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from yok import demo
-from yok.agents import WHOLE_STORY, field, fields, fix, prose
+from yok.agents import TOO_LATE, WHOLE_STORY, field, fields, fix, prose
 from yok.bugs import BugGoal, write_test
 from yok.models import Scripted
 
@@ -62,6 +62,9 @@ def told(bench, actor):
         "**TEST:** pytest a*",
         "  > TEST:   pytest a*  ",
         "TEST: pytest a* && TASK_DONE",
+        "- `TEST: pytest a*`",
+        "2. **`TEST`**: `pytest a*`",
+        "`TEST: pytest a*` รันเฉพาะอันใหม่",
     ],
 )
 def test_field_reads_the_ways_models_write_it(line):
@@ -69,9 +72,11 @@ def test_field_reads_the_ways_models_write_it(line):
 
 
 def test_prose_keeps_only_what_people_read():
-    assert prose("แก้แล้ว\n\nTEST: x\nSUITE: y\nTASK_DONE") == "แก้แล้ว"
+    assert prose("แก้แล้ว\n\nTEST: x\n- `SUITE: y`\nTASK_DONE") == "แก้แล้ว"
     assert field("TEST", "ไม่มี") == ""
+    assert field("TEST", "ดูครบทุกกรณีแล้ว TEST: none\nTASK_DONE") == "none"
     assert fields("TRY", "TRY: GET /a\n- TRY: `GET /b`\nx") == ["GET /a", "GET /b"]
+    assert fields("NAME", "- `NAME: a.py f(x)` คืน `int`", whole=True) == ["a.py f(x) คืน int"]
 
 
 def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
@@ -85,6 +90,7 @@ def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
         done(TEST=TEN),
         bash("git checkout yok-base -- shop"),
         done(TEST="no-such-runner"),
+        done(TEST=f"{TEN} -k nothing"),
         done(TEST=f'{TEN} -k "ten'),
         done(TEST=TEN, SUITE=f"{SUITE} |"),
         "ใช้ 10 ชิ้น\n" + done(TEST=TEN, SUITE=SUITE),
@@ -92,8 +98,8 @@ def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
     proof, suite = ask(bench, replies)
     reasons = told(bench, "tester")
     expected = ["Add a line `TEST", "no new test file", "exit code 0", "Undo your", "cannot run"]
-    expected += ["TEST command is not valid", "SUITE command is not valid"]
-    assert [part in reason for part, reason in zip(expected, reasons, strict=True)] == [True] * 7
+    expected += ["never gets to", "TEST command is not valid", "SUITE command is not valid"]
+    assert [part in reason for part, reason in zip(expected, reasons, strict=True)] == [True] * 8
     assert proof.files == ("tests/test_ten_pieces.py",) and suite == SUITE
     assert "1000 != 900" in proof.output and proof.note == "ใช้ 10 ชิ้น"
 
@@ -148,9 +154,9 @@ def test_critic_sends_a_sloppy_fix_back(bench, ten):
         fixer_1=[SLOPPY, done(), bash("sed -i 's/qty > 8/qty > 9/' shop/pricing.py"), done()],
         critic_1=[
             new_test("test_nine", 900, 9),
-            done(WHY="x", TEST="python -m unittest tests.test_nine -q"),
+            done(WHY="ยังผิด", TEST="python -m unittest tests.test_nine -q"),
             bash("echo 'import tests.test_nine' > tests/test_review_1_1.py"),
-            *[done(WHY="x", TEST=nine)] * 2,  # ยืนยันซ้ำก็ไม่ผ่าน
+            *[done(WHY="ยังผิด", TEST=nine)] * 2,  # ยืนยันซ้ำก็ไม่ผ่าน
             # ไฟล์ที่มันลองเล่นไว้ก่อนหน้านี้ยังอยู่ แต่ไม่ต้องติดไปด้วย
             bash("cp tests/test_nine.py tests/test_review_1_1.py"),
             done(WHY="9 ชิ้นก็ได้ลด", TEST=nine),
@@ -218,7 +224,7 @@ def test_a_review_that_never_ended_is_not_called_clean(bench, ten):
     asked = [
         event for event in bench.events if event.actor == "critic-1" and event.kind == "verify"
     ]
-    assert len(asked) == 6 and "bash block that writes the test" in asked[0].output
+    assert len(asked) == 6 and "Write the test and run it first" in asked[0].output
 
 
 def test_wrong_complaint_is_left_for_a_person(bench, ten):
@@ -246,6 +252,28 @@ def test_critic_that_breaks_its_own_rules_is_ignored(bench, ten):
     assert work.solved and work.found == () and work.disputes == ()
 
 
-def test_running_out_of_steps_keeps_a_fix_that_already_works(bench, ten):
-    work = repair(bench, ten, [TEN, SUITE], critic_rounds=1, max_steps=1, fixer_1=[RIGHT])
-    assert work.solved and work.reason == "max_steps"
+def test_people_do_not_get_words_they_cannot_read(bench, ten):
+    mixed = "แก้แล้ว ของที่ส่ง进来ไม่ถูกแก้\nTASK_DONE"
+    work = repair(bench, ten, [TEN, SUITE], fixer_1=[RIGHT, mixed, mixed.replace("进来", "เข้ามา")])
+    assert "cannot read 进来" in told(bench, "fixer-1")[0]
+    assert work.solved and work.summary == "แก้แล้ว ของที่ส่งเข้ามาไม่ถูกแก้"
+    english = [RIGHT, "Fixed the limit.\nTASK_DONE", "แก้เงื่อนไขแล้ว\nTASK_DONE"]
+    assert repair(bench, ten, [TEN, SUITE], fixer_1=english).summary == "แก้เงื่อนไขแล้ว"
+    # ขอครั้งเดียวพอ ถ้ายังเหมือนเดิมก็ดีกว่าไม่ได้งาน
+    work = repair(bench, ten, [TEN, SUITE], fixer_1=[RIGHT, mixed, mixed])
+    assert work.solved and "进来" in work.summary
+
+
+def test_a_fix_finished_on_the_last_step_is_reviewed_too(bench, ten):
+    scripts = {"fixer_1": [RIGHT], "critic_1": [done(TEST="none")]}
+    work = repair(bench, ten, [TEN, SUITE], critic_rounds=1, max_steps=1, **scripts)
+    assert work.solved and work.reason == "max_steps" and work.disputes == ()
+
+    review = [
+        new_test("test_review_1_1", 900, 9),
+        done(WHY="9 ชิ้นก็ได้ลด", TEST="python -m unittest tests.test_review_1_1 -q"),
+    ]
+    scripts = {"fixer_1": [SLOPPY], "critic_1": review}
+    work = repair(bench, ten, [TEN, SUITE], critic_rounds=1, max_steps=1, **scripts)
+    (dispute,) = work.disputes  # แก้ต่อไม่ทันแล้ว แต่คนอ่านต้องได้รู้
+    assert work.solved and dispute.proof.note == "9 ชิ้นก็ได้ลด" and dispute.answer == TOO_LATE

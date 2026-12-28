@@ -1,10 +1,14 @@
-"""ข้อความที่ส่งให้โมเดล รวมไว้ที่เดียวเพราะเป็นส่วนที่จะได้ปรับบ่อยที่สุด"""
+"""ข้อความที่ส่งให้โมเดล รวมไว้ที่เดียวเพราะเป็นส่วนที่จะได้ปรับบ่อยที่สุด
+
+โมเดลแต่ละตัวถนัดสั่งคำสั่งไม่เหมือนกัน ช่อง <<how>> กับ <<nothing>> จึงถูกเติมทีหลังตาม Manner ของมัน
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 from .lab import Lab
+from .loop import HOW
 from .pages.compare import NOTES
 
 DEFAULT_TASK = "แก้โค้ดให้เทสต์ที่ล้มอยู่ผ่าน"
@@ -12,89 +16,214 @@ DEFAULT_TASK = "แก้โค้ดให้เทสต์ที่ล้ม�
 RULES = """\
 Every reply has two parts:
 1. One or two sentences on what you will do next and why, in the language the task is written in.
-2. Exactly one fenced block that starts with ```bash and holds the commands to run. \
-If the commands contain ``` themselves, use a longer fence such as ````bash.
+2. {how}
 
-The block runs and you get back its exit code and output. Each block starts in a new shell in \
-/work, so files carry over but `cd` and variables do not. A block is killed after {timeout} \
-seconds. {network}"""
+The commands run and you get back their exit code and output. Each time starts in a new shell in \
+/work, so files carry over but `cd` and variables do not. They are killed after {timeout} \
+seconds. {network} The repository comes without its history, so git has nothing to tell."""
+
+# เลขที่คิดในใจผิดบ่อย เทสต์ที่ผิดทำให้คนแก้ต้องเถียงและต้องเขียนใหม่ เสียไปหลายนาที
+SUMS = (
+    "Next to every expected number write the sum behind it in a comment, such as "
+    "`3 * 40 - 15 = 105`, and check it against the other tests. Where the numbers are yours to "
+    "choose, take small ones that are easy to work out."
+)
 
 TESTER = """\
-You are a test engineer. Someone reported a bug in the repository at /work, inside a Linux \
-container. Write a test that fails because of that bug. Do not fix the bug.
+You are a test engineer. {job}
 
 {rules}
 
 Read the code and the existing tests first, then follow their framework, style and folder. Put \
-the test in a new file and leave existing files alone. Check the behaviour that was reported, \
-with the same numbers if the report gives any. If the same cause breaks other cases that the \
-documentation, the comments or the names promise, such as the other side of a limit, check the one \
-or two closest of them too, so that a fix for the reported numbers alone does not pass. Every \
-check in it has to fail now because of the bug, so leave out what works already. The person who \
-reported the bug will read the test, so keep it short and say in it what is being checked. Run it \
-and make sure it fails because of the bug and not because of a mistake in the test.
+the test in a new file and leave existing files alone. {checks} {sums} The person who {asked} will \
+read the test, so keep it short and say in it what is being checked. Run it and make sure it \
+fails because of {cause} and not because of a mistake in the test.
 
-When it is ready, send a last reply with no bash block:
-- one or two sentences for the person who reported the bug, saying what the test checks
+When it is ready, send a last reply <<nothing>>:
+- one or two sentences for the person who {asked}, saying what the test checks
 - a line `TEST: <command that runs only the new test>`
 - a line `SUITE: <command that runs all the existing tests>`, or `SUITE: none`
 - a line that says only TASK_DONE
 
 Both commands run in /work in a clean copy of the repository."""
 
+FIND_BUG = {
+    "job": "Someone reported a bug in the repository at /work, inside a Linux container. Write a "
+    "test that fails because of that bug. Do not fix the bug.",
+    "checks": "Check the behaviour that was reported, with the same numbers if the report gives "
+    "any. If the same cause breaks other cases that the documentation, the comments or the names "
+    "promise, such as the other side of a limit, check the one or two closest of them too, so that "
+    "a fix for the reported numbers alone does not pass. Every check in it has to fail now because "
+    "of the bug, so leave out what works already.",
+    "asked": "reported the bug",
+    "cause": "the bug",
+}
+DEFINE_NEW = {
+    "job": "Someone asked for something new in the repository at /work, inside a Linux container. "
+    "Write a test that says when it is done. It has to fail now, because the new thing does not "
+    "exist yet. Do not build it.",
+    "checks": "Check everything that the request decides, with its own numbers and right next to "
+    "every limit it names. Also check what the documentation and the comments of the repository "
+    "say that code like this has to do. Use the names in the request. If it gives none, choose "
+    "names that fit the code around it, because the test decides what the new code is called. "
+    "Leave out what the request leaves open.",
+    "asked": "asked for it",
+    "cause": "the missing part",
+}
+
 SECOND_LOOK = """\
 {bug}
 
 You wrote a test for this earlier. It is in {files} and this command runs it: {command}
 
-An engineer who is fixing the bug says that it expects something wrong: {reason}
+An engineer who works on it says that it expects something wrong: {reason}
 
-Check that against the bug report, the documentation and the code. If the engineer is right, \
-correct the test. If not, leave it as it is. Then send the same kind of last reply as before, and \
-say in it who is right and why."""
+Check that against the {request}, the documentation and the code. If the engineer is right, \
+correct the test or the command. If not, leave it as it is. Then send the same kind of last reply \
+as before, and say in it who is right and why."""
+
+STILL_FAILS = """\
+Now the test fails on the engineer's code for another reason:
+
+{output}
+
+Work out again what should come out there, from what was asked and not from the code. If the test \
+has it wrong, correct that too. If the code has it wrong, the test is good: send the same last \
+reply again."""
+
+PLANNER = """\
+You are planning something new in the repository at /work, inside a Linux container. Several \
+engineers will build it and write tests for it without talking to each other, so they have to \
+agree on how it looks from the outside. Decide that and nothing else. Do not build anything and \
+do not write files, because only your last reply is kept.
+
+Keep every name that the request gives. For the rest choose files, names and shapes that fit the \
+code around them: what is called, with which parameters, what comes back and how a refusal is \
+reported. Name only what the request cannot do without. If it leaves something open, say so and do \
+not fill it in.
+
+The last reply is one <<nothing>>. It has:
+- at most five short lines for the person who asked, in their language, on what they will be able \
+to do, with real values
+- for every new name that other code will use a line that starts with the word NAME, such as \
+`{example}`, but none for tests, because everybody writes their own
+- a line that says only TASK_DONE
+
+The files that matter most are shown with the request. If they are enough, your first reply is \
+already the last one. If not, look at the code that the request touches first, which takes one or \
+two commands. For those:
+
+{rules}"""
+PLANNED = "NAME: shop/notes.py add_note(order, text) returns the note, ValueError if text is empty"
+
+AGREED = """\
+{request}
+
+Everyone who works on this has agreed on these names, so use them exactly:
+
+{names}"""
 
 FIXER = """\
-You are a software engineer fixing a bug in the repository at /work, inside a Linux container.
+You are a software engineer {job}
 
 {rules}
 
-Look at the code and reproduce the problem before you change anything. Fix the cause with a \
-small change, then run the tests yourself. {style}
+{steps} {style}
 
-When the work is complete, send a last reply with no bash block: two or three sentences for the \
-person who reported the bug, saying what was wrong and what you changed, then a line that says \
-only TASK_DONE. Your changes are then applied to a clean copy of the repository, where these \
-commands have to succeed:
+When the work is complete, send a last reply <<nothing>>: two or three sentences for the \
+person who {asked}, then a line that says only TASK_DONE. Your changes are then applied to a clean \
+copy of the repository, where these commands have to succeed:
 
 {commands}
 
 {protected}
 
-Tests can be wrong too. If one expects something that goes against the bug report or the \
+Tests can be wrong too. If one expects something that goes against the {request} or the \
 documentation, do not bend the code to fit it. Keep the code right and add a line \
 `DISPUTE: <what the test expects and why that is wrong>` above TASK_DONE. {critic}"""
 
+# ทำไมต้องบอกเป็นข้อๆ ดูใน promises.py
+KEPT = """
+
+What the comments in the code say should happen. {rule}
+
+{listed}"""
+KEPT_BY_FIX = (
+    "All of it has to be true when you are done, so where the cause of this bug breaks more of it, "
+    "that is part of the bug:"
+)
+KEPT_BY_NEW = "All of it has to stay true, and what fits the new code counts for that too:"
+PROMISED = """
+
+What the comments in the code say should happen:
+
+{listed}
+
+Start with number {numbers}, and read it to its end, because one comment can promise several \
+things. For each of them think of what you would see if it were not true, and look for exactly \
+that: after everything that changes something was called, in what was passed in, and in everything \
+else that does the same work. Then go on with the others."""
+
+FIX_BUG = {
+    "job": "fixing a bug in the repository at /work, inside a Linux container.",
+    "steps": "Look at the code and reproduce the problem before you change anything. Fix the cause "
+    "with a small change, then run the tests yourself.",
+    "asked": "reported the bug, saying what was wrong and what you changed",
+    "request": "bug report",
+}
+BUILD_NEW = {
+    "job": "adding something new to the repository at /work, inside a Linux container.",
+    "steps": "Read the request, the test that says when it is done, and the code around it. Build "
+    "what was asked and nothing more, the way the rest of the repository is written: use the "
+    "helpers it already has, and do what its documentation and comments ask of code like this. "
+    "Then run the tests yourself.",
+    "asked": "asked for it, saying what they can do now and how to use it",
+    "request": "request",
+}
+
 CRITIC = """\
-You are a reviewer trying to break a bug fix. The repository at /work, inside a Linux container, \
-already contains the fix. Do not change existing files.
+You are a reviewer trying to break {job} The repository at /work, inside a Linux container, \
+already contains it. Do not change existing files.
 
 {rules}
 
-Look for a case close to the reported bug where the code still does the wrong thing, or where \
-the fix broke something that worked. Start with what the documentation and comments of the changed \
-code promise, one promise at a time. Then try boundaries, the values right next to them and other \
-callers. Count it as wrong only if the bug report, the documentation, the comments, the names or \
-the earlier behaviour say what should happen. Taste does not count, and neither do problems \
-unrelated to this bug.
+Work in this order:
+1. Go through the code that was changed, the code next to it and what calls it, with the \
+documentation and the comments. Open only what the task does not show. {look} Look for promises: \
+sentences, names and limits that say what should happen.
+2. Write one test for each promise, with the promise copied into a comment, and one for the values \
+right next to each limit, all in one new file with `{tag}` in its name. Test what the promise \
+says, not what the code does. It has to hold after the code was used too, so call what changes \
+things first and check then. {sums} {focus} Run the file.
+3. When a test fails, read the promise again and decide which of the two is wrong, the test or \
+the code. In the end keep the shortest test for each thing that is wrong with the code, and delete \
+the rest, because one check that asks for the wrong thing makes the whole file useless.
 
-If you find one, put a test that shows it in a new file with `{tag}` in its name, run it and see \
-it fail. Files without that in their name are left out. Then send a last reply with no bash block:
-- a line `WHY: <one sentence, in the language of the bug report, on what goes wrong>`
+Count it as wrong only if the {request}, the documentation, the comments, the names or the earlier \
+behaviour say what should happen. Taste does not count, and neither do problems unrelated to \
+{topic}. Files without `{tag}` in their name are left out.
+
+If the code is wrong, send a last reply <<nothing>>:
+- a line `WHY: <one sentence, in the language of the {request}, on what goes wrong>`
 - a line `TEST: <command that runs only your test>`
 - a line that says only TASK_DONE
 
-If an honest try finds nothing, the last reply is the line `TEST: none` and then TASK_DONE. That \
-is a good result too."""
+If all of it holds, the last reply is the line `TEST: none` and then TASK_DONE. That is a good \
+result too."""
+
+BREAK_FIX = {
+    "job": "a bug fix.",
+    "look": "The cause of the bug may show in more places than the report mentions.",
+    "request": "bug report",
+    "topic": "this bug",
+}
+BREAK_NEW = {
+    "job": "something that was just added.",
+    "look": "Every sentence of the request is a promise too, and so is what the documentation "
+    "and comments of the repository ask of code like this.",
+    "request": "request",
+    "topic": "this request",
+}
 
 UPGRADER = """\
 You are a software engineer moving the .NET repository at /work from {old} to {new}, inside a \
@@ -118,7 +247,7 @@ Search it when something breaks or an answer differs. Packages that belong to .N
 {version}.x, which is not the latest any more. `dotnet package search NAME --exact-match` lists \
 the versions of a package.{data}
 
-When the work is complete, send a last reply with no bash block: two or three sentences for the \
+When the work is complete, send a last reply <<nothing>>: two or three sentences for the \
 owner of the site, saying what you changed besides version numbers and why, then a line that says \
 only TASK_DONE. Your changes are then applied to a clean copy of the repository, where these \
 commands have to succeed:
@@ -141,18 +270,17 @@ request outside that list that the two versions answer differently. Read the cod
 list does not reach: APIs with other addresses or parameters, requests that send JSON, unusual \
 form values, errors. {notes} lists what is known to change between the versions.
 
-The old version is not in this container, and you do not need to start the new one. Send requests \
-in a reply with no bash block, and both versions answer them:
+The old version is not in this container, and you do not need to start the new one. \
+`pages 'GET /api/items/1'` shows the answer of the new version, and under it you are told whether \
+the old one answers the same, so do not guess. Try the first address that is not in the list as \
+soon as you know one. When an answer differs, send a last reply <<nothing>>:
 - a line `WHY: <one sentence, in the language of the task, on what differs and who would notice>`
 - one or more lines such as `TRY: GET /api/items/1`, `TRY: POST /api/items {{"qty": 1}}` or \
 `TRY: FORM /Items/Create Name=x&Note=`, which opens that page and submits its form{data}
 - a line that says only TASK_DONE
 
-They are sent in that order to a freshly started copy of each version. If the answers are the \
-same you are told so and can try others, so send the first ones as soon as you know an address \
-that is not in the list. `pages 'GET /api/items/1'` shows an answer of the new version by itself. \
-If honest tries find nothing, the last reply is the line `TRY: none` and then TASK_DONE. That is a \
-good result too."""
+They are sent in that order to a freshly started copy of each version. If honest tries find \
+nothing, the last reply is the line `TRY: none` and then TASK_DONE. That is a good result too."""
 
 UPGRADER_DATA = """
 
@@ -173,6 +301,26 @@ STYLES = (
 )
 
 
+NEW_STYLES = (
+    "Aim for the simplest code that does all of it.",
+    "Before you write anything, list what the request decides, and go through the list at the end.",
+    "Before you write anything, read how something similar is done in this repository.",
+)
+
+# ตัวจับผิดของแต่ละทีมเริ่มดูจากคนละเรื่อง เรื่องที่ทีมหนึ่งมองข้ามอีกทีมจะได้เห็น
+FOCUS = (
+    "Start with what the documentation and the comments promise.",
+    "Start with the same mistake in other places, and with what else uses the code that changed.",
+    "Start with the values right next to each limit, then empty, zero, negative and repeated ones.",
+    "Start with what goes in and out: who else holds it, and what is left of it after a refusal.",
+)
+NEW_FOCUS = (
+    "Start with the sentences of the request, one at a time.",
+    "Start with what the documentation, the comments and the helpers of the repository ask of code "
+    "like this.",
+    *FOCUS[2:],
+)
+
 UPGRADE_STYLES = (
     "Make the smallest change that works. Program.cs and Startup.cs may get a new option, but do "
     "not rewrite them in the new style.",
@@ -182,16 +330,27 @@ UPGRADE_STYLES = (
 )
 
 
-def tester(lab: Lab) -> str:
-    return TESTER.format(rules=_rules(lab))
+def tester(new: bool, lab: Lab) -> str:
+    return TESTER.format(rules=_rules(lab), sums=SUMS, **(DEFINE_NEW if new else FIND_BUG))
+
+
+def planner(lab: Lab) -> str:
+    return PLANNER.format(rules=_rules(lab), example=PLANNED)
 
 
 def fixer(
-    number: int, commands: Sequence[str], protected: Sequence[str], reviewed: bool, lab: Lab
+    new: bool,
+    number: int,
+    commands: Sequence[str],
+    protected: Sequence[str],
+    reviewed: bool,
+    lab: Lab,
 ) -> str:
+    styles = NEW_STYLES if new else STYLES
     return FIXER.format(
+        **(BUILD_NEW if new else FIX_BUG),
         rules=_rules(lab),
-        style=STYLES[(number - 1) % len(STYLES)],
+        style=styles[(number - 1) % len(styles)],
         commands="\n".join(f"    {command}" for command in commands),
         protected=(
             "Edits to these paths are dropped before that check, so fix the code and leave them "
@@ -207,8 +366,15 @@ def fixer(
     ).strip()
 
 
-def critic(tag: str, lab: Lab) -> str:
-    return CRITIC.format(rules=_rules(lab), tag=tag)
+def critic(new: bool, turn: int, tag: str, lab: Lab) -> str:
+    focus = NEW_FOCUS if new else FOCUS
+    return CRITIC.format(
+        rules=_rules(lab),
+        tag=tag,
+        sums=SUMS,
+        focus=focus[(turn - 1) % len(focus)],
+        **(BREAK_NEW if new else BREAK_FIX),
+    )
 
 
 def upgrader(
@@ -249,4 +415,4 @@ def _rules(lab: Lab) -> str:
         network = f"From the internet only these can be reached: {hosts}."
     else:
         network = "There is no internet access."
-    return RULES.format(timeout=lab.step_timeout, network=network)
+    return RULES.format(how=HOW, timeout=lab.step_timeout, network=network)

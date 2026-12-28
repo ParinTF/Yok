@@ -1,5 +1,6 @@
 """ดูให้ออกว่า repo ต้องลงอะไร และของที่ลงต้องยังอยู่ครบตอนไม่มีเน็ต"""
 
+import json
 import os
 import shutil
 import subprocess
@@ -96,6 +97,43 @@ def test_dotnet_restores_the_solution_or_every_project(make):
     )
 
 
+WARM = "go mod download && (go test -run '^$' ./... > /dev/null 2>&1 || true)"
+
+
+def test_node_installs_exactly_what_the_lock_file_says(make):
+    repo = make(**{"package.json": '{"scripts": {"test": "node --test"}}', "app.ts": ""})
+    assert detect(repo) == Recipe("node", "", (repo / "package.json",))  # ไม่ต้องลงอะไร
+    make(**{"package.json": '{"packageManager": "pnpm@10.9.0"}'})
+    assert detect(repo).setup == "pnpm install"
+    make(**{"package.json": '{"devDependencies": {"vitest": "4"}}'})
+    assert detect(repo).setup == "npm install"
+    make(**{"package-lock.json": "{}", "node_modules__x__package.json": '{"dependencies": {}}'})
+    assert detect(repo).setup == "npm ci"
+    assert inputs(repo) == ["package-lock.json", "package.json"]
+    make(**{"my docs__package.json": "", "my docs__pnpm-lock.yaml": ""})
+    assert detect(repo).setup == "npm ci && (cd 'my docs' && pnpm install --frozen-lockfile)"
+
+
+def test_go_builds_ahead_and_brings_the_web_page_along(make):
+    repo = make(**{"go.mod": "module x", "main.go": "", "a_test.go": ""})
+    assert (detect(repo).kind, detect(repo).setup) == ("go", WARM)
+    make(**{"web__package.json": "", "web__yarn.lock": "", "web__app.tsx": ""})
+    assert detect(repo).setup == f"{WARM} && (cd web && yarn install --immutable)"
+    assert inputs(repo) == ["go.mod", "web/package.json", "web/yarn.lock"]
+
+
+def test_the_main_language_decides(make):
+    tools = {"package.json": '{"devDependencies": {"prettier": "3"}}'}
+    repo = make(**{**tools, "a.py": "", "b.py": "", "c.js": "", "static__jquery.min.js": ""})
+    assert detect(repo) == Recipe()
+    make(**{"d.js": "", "e.ts": ""})
+    assert detect(repo).kind == "node"
+
+
+def test_loose_scripts_get_the_right_machine(make):
+    assert detect(make(**{"tool.mjs": ""})) == Recipe("node")
+
+
 @pytest.fixture
 def once():
     """ข้อความที่ไม่ซ้ำใคร image ที่เทสต์รอบก่อนทิ้งไว้จะได้ไม่ถูกหยิบมาใช้"""
@@ -152,6 +190,61 @@ def test_python_project_gets_its_libraries(image, make):
     repo = make(**{"pyproject.toml": text, "x.py": "", "test_x.py": test})
     lab = Lab(snapshot(repo), prepare(repo, snapshot(repo)))
     verdict = lab.check(["python -m pytest -q", "pytest -q"])
+    assert verdict.ok, verdict.output
+
+
+# yarn รุ่นแรกที่หลายโปรเจคยังใช้อยู่
+YARN_LOCK = """# yarn lockfile v1
+
+
+ms@2.1.3:
+  version "2.1.3"
+  resolved "https://registry.yarnpkg.com/ms/-/ms-2.1.3.tgz#574c8138ce1d2b5861f0b44579dbadd60c6615b2"
+"""
+
+
+@needs_internet
+@pytest.mark.parametrize(
+    ("manager", "more"), [("pnpm@10.9.0", {}), ("yarn@1.22.22", {"yarn.lock": YARN_LOCK})]
+)
+def test_node_project_gets_its_libraries(make, manager, more):
+    package = {"type": "module", "dependencies": {"ms": "2.1.3"}, "packageManager": manager}
+    test = """import assert from "node:assert";
+import test from "node:test";
+import ms from "ms";
+
+const day: string = "1 day";
+test("days", () => assert.equal(ms(day), 86400000));
+"""
+    repo = make(**{"package.json": json.dumps(package), "days.test.ts": test, **more})
+    lab = Lab(snapshot(repo), prepare(repo, snapshot(repo)))
+    verdict = lab.check(["node --test", f"{manager.partition('@')[0]} --version"])
+    assert verdict.ok, verdict.output
+
+
+@needs_internet
+def test_go_project_gets_its_libraries(make):
+    module = "module x\n\ngo 1.24\n\nrequire github.com/google/uuid v1.6.0\n"
+    sums = """github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+"""
+    test = """package x
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestLength(t *testing.T) {
+	if got := len(uuid.New().String()); got != 36 {
+		t.Fatal(got)
+	}
+}
+"""
+    repo = make(**{"go.mod": module, "go.sum": sums, "x_test.go": test})
+    lab = Lab(snapshot(repo), prepare(repo, snapshot(repo)))
+    verdict = lab.check(["go test ./...", "go vet ./...", "npm --version"])
     assert verdict.ok, verdict.output
 
 

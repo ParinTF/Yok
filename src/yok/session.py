@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from .agents import Bench, Goal, ModelFor, Proof, Repair, fix
+from .agents import Bench, Dispute, Goal, ModelFor, Proof, Repair, fix
 from .loop import Meter, Usage
 from .report import report
 
@@ -31,12 +31,31 @@ class Job:
     """สิ่งที่ทุกงานต้องบอก งานแต่ละแบบเพิ่มของตัวเองต่อจากนี้"""
 
     repo: Path
+    number: int = 1  # เลขของคนแก้ตัวแรก แต่ละทีมเริ่มคนละเลข จะได้แนวทางต่างกันและชื่อไม่ชนกัน
     racers: int = 1
     critic_rounds: int = 0
+    review_tokens: int = 0  # ตัวจับผิดเขียนได้กี่ token ต่อรอบ 0 คือไม่จำกัด
     max_steps: int = 30
     token_budget: int = 0  # 0 คือคิดตามจำนวนตัวที่แข่ง
     note: str = ""  # ข้อความที่อยากให้ขึ้นในหน้าเว็บ
     out: Path = Path("runs")
+    folder: Path | None = None  # โฟลเดอร์ของงานนี้ ไม่บอกคือสร้างใหม่ใน out
+
+
+@dataclass(frozen=True)
+class Cross:
+    """ผลสอบไขว้ระหว่างทีม ของคำตอบที่ถูกเลือก"""
+
+    teams: int  # มีเทสต์ของกี่ทีมมาสอบ
+    tests: int
+    passed: int
+    against: tuple[Proof, ...] = ()  # เทสต์ที่คำตอบนี้ไม่ผ่าน ให้คนตัดสินว่าใครถูก
+    void: tuple[Dispute, ...] = ()  # เทสต์ที่ไม่มีใครผ่าน และคนแก้ในทีมเดียวกันเองบอกว่ามันผิด
+    doubts: tuple[str, ...] = ()  # เหตุผลอื่นที่ยังไม่มั่นใจ แม้จะผ่านเทสต์ทุกอัน
+
+    @property
+    def sure(self) -> bool:
+        return self.teams > 1 and self.passed == self.tests and not (self.against or self.doubts)
 
 
 @dataclass(frozen=True)
@@ -51,6 +70,7 @@ class Result:
     patch: bytes
     seconds: float
     usage: Usage
+    cross: Cross | None = None
 
 
 Listen = Callable[[dict[str, Any]], None]
@@ -67,10 +87,19 @@ class Recorder:
 
     def __call__(self, actor: str, kind: str, data: dict[str, Any]) -> None:
         with self._lock:
-            event = {"t": self.seconds, "actor": actor, "event": kind, **data}
-            self._file.write(json.dumps(event, ensure_ascii=False) + "\n")
-            self._file.flush()
-            self._listen(event)
+            self._write({"t": self.seconds, "actor": actor, "event": kind, **data})
+
+    def replay(self, earlier: Sequence[dict[str, Any]]) -> None:
+        """จดสิ่งที่เกิดไปแล้วที่อื่น เหตุการณ์ใหม่จะต่อจากอันสุดท้าย"""
+        with self._lock:
+            for event in sorted(earlier, key=lambda event: event["t"]):
+                self._write(event)
+            self._start -= max((event["t"] for event in earlier), default=0)
+
+    def _write(self, event: dict[str, Any]) -> None:
+        self._file.write(json.dumps(event, ensure_ascii=False) + "\n")
+        self._file.flush()
+        self._listen(event)
 
     @property
     def seconds(self) -> float:
@@ -96,7 +125,9 @@ def preparing(listen: Listen) -> Callable[[str], None]:
 
 
 @contextmanager
-def open_run(job: Job, listen: Listen, kind: str, title: str) -> Iterator[Run]:
+def open_run(
+    job: Job, listen: Listen, kind: str, title: str, teams: Sequence[int] = ()
+) -> Iterator[Run]:
     """เปิดโฟลเดอร์งานกับสมุดจด ถ้าข้างในล้มก็จดไว้ด้วยว่าล้มเพราะอะไร"""
     folder = _new_folder(job)
     record = Recorder(folder, listen)
@@ -109,13 +140,14 @@ def open_run(job: Job, listen: Listen, kind: str, title: str) -> Iterator[Run]:
             "note": job.note,
             "repo": job.repo.name,
             "racers": job.racers,
+            "teams": list(teams),
             "critic": job.critic_rounds > 0,
             "started": datetime.now().astimezone().isoformat(timespec="seconds"),
         },
     )
     meter = Meter(job.token_budget or TOKENS_PER_RACER * job.racers)
     try:
-        yield Run(folder, title, record, Bench(meter, record, job.max_steps))
+        yield Run(folder, title, record, Bench(meter, record, job.max_steps, job.review_tokens))
     except BaseException as error:
         record("job", "error", {"message": str(error) or "ถูกสั่งให้หยุด"})
         raise
@@ -125,7 +157,7 @@ def open_run(job: Job, listen: Listen, kind: str, title: str) -> Iterator[Run]:
 
 def compete(job: Job, goal: Goal, run: Run, model_for: ModelFor) -> Result:
     """ปล่อยคนแก้ทุกตัวพร้อมกัน เลือกผู้ชนะ แล้วเก็บผลงานลงโฟลเดอร์ของงาน"""
-    numbers = range(1, job.racers + 1)
+    numbers = range(job.number, job.number + job.racers)
     entry = partial(fix, run.bench, goal, model_for=model_for, critic_rounds=job.critic_rounds)
     repairs = _race([partial(entry, number) for number in numbers])
     winner, kept, missed = _judge(goal, repairs)
@@ -141,6 +173,13 @@ def compete(job: Job, goal: Goal, run: Run, model_for: ModelFor) -> Result:
         seconds=run.record.seconds,
         usage=run.bench.meter.used,
     )
+    conclude(job, run, result)
+    return result
+
+
+def conclude(job: Job, run: Run, result: Result) -> None:
+    """เก็บผลงานลงโฟลเดอร์ แล้วจดว่าจบแล้ว"""
+    winner = result.winner
     _save(job, result)
     run.record(
         "job",
@@ -149,13 +188,14 @@ def compete(job: Job, goal: Goal, run: Run, model_for: ModelFor) -> Result:
             "solved": winner is not None,
             "winner": winner.actor if winner else "",
             "summary": winner.summary if winner else "",
-            "kept": [case.note for case in kept],
-            "missed": missed,
+            "kept": [case.note for case in result.kept],
+            "missed": result.missed,
+            "sure": result.cross.sure if result.cross else None,
+            "doubts": list(result.cross.doubts) if result.cross else [],
             "patch": result.patch.decode(errors="replace"),
             "tokens": result.usage.total,
         },
     )
-    return result
 
 
 def _race(entries: Sequence[Callable[[], Repair]]) -> list[Repair]:
@@ -221,6 +261,7 @@ def _save(job: Job, result: Result) -> None:
         "repo": str(job.repo),
         "title": result.title,
         "evidence": list(result.evidence),
+        "sure": result.cross.sure if result.cross else None,
         "seconds": result.seconds,
         "tokens": asdict(result.usage),
         "racers": [
@@ -279,6 +320,6 @@ def latest(out: Path, name: str = "summary.json") -> Path:
 
 def _new_folder(job: Job) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-    folder = job.out / f"{stamp}-{job.repo.name}"
+    folder = job.folder or job.out / f"{stamp}-{job.repo.name}"
     folder.mkdir(parents=True)
     return folder

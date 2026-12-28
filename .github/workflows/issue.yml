@@ -1,9 +1,13 @@
-# Give yok a bug from a phone: open an issue with the form, or put the label "yok" on any issue.
+# Ask yok for something from a phone: open an issue with the form, or put the label "yok" on any
+# issue. Several machines work on it without seeing each other, and the last one lets the tests of
+# all of them loose on every answer. Reply in the issue to have it changed further.
 name: issue
 
 on:
   issues:
     types: [opened, labeled]
+  issue_comment:
+    types: [created]
   # Other repositories can call this workflow from their own, see the README
   workflow_call:
     secrets:
@@ -18,20 +22,66 @@ permissions:
 concurrency:
   group: issue-${{ github.event.issue.number }}
 
+env:
+  ISSUE: ${{ github.repository }}#${{ github.event.issue.number }}
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  fix:
-    # Only people with rights in the repository can add a label. Without one, only the owner counts.
+  start:
+    # Only people with rights in the repository can add a label or have their reply heard.
+    # Without a label, only the owner counts.
     if: >-
       (github.event.action == 'labeled' && github.event.label.name == 'yok') ||
       (github.event.action == 'opened' && github.event.issue.author_association == 'OWNER' &&
       startsWith(github.event.issue.title, 'yok:') &&
-      !contains(github.event.issue.labels.*.name, 'yok'))
+      !contains(github.event.issue.labels.*.name, 'yok')) ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+      (startsWith(github.event.issue.title, 'yok:') || contains(github.event.issue.labels.*.name, 'yok')) &&
+      !contains(github.event.comment.body, '<!-- yok -->'))
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 60
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GH_TOKEN: ${{ github.token }}
-      ISSUE: ${{ github.repository }}#${{ github.event.issue.number }}
+      # Every team costs money when there is a key
+      TEAMS: ${{ vars.YOK_TEAMS || (secrets.ANTHROPIC_API_KEY && 2 || 5) }}
+    outputs:
+      teams: ${{ steps.start.outputs.teams }}
+      board: ${{ steps.start.outputs.board }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ParinTF/Yok
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      # Something new needs names that all teams agree on, and it takes a model to choose them
+      - if: >-
+          env.ANTHROPIC_API_KEY == '' && (contains(github.event.issue.body, 'ของใหม่') ||
+          contains(github.event.issue.labels.*.name, 'enhancement'))
+        id: open
+        uses: ./.github/actions/open-model
+        with:
+          effort: low
+      - id: start
+        run: uv run yok issue "$ISSUE" --board "$TEAMS" ${{ steps.open.outputs.options }}
+      - if: failure() && steps.start.conclusion != 'failure'
+        run: >-
+          gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"
+          --body "เปิดเครื่องไม่สำเร็จ [ดูว่าติดตรงไหน](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) <!-- yok -->"
+
+  team:
+    needs: start
+    if: needs.start.outputs.teams != '[]' # Somebody only said thanks
+    strategy:
+      fail-fast: false
+      matrix:
+        team: ${{ fromJSON(needs.start.outputs.teams) }}
+    name: team ${{ matrix.team }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true # The others go on, and the judge says how it went
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -41,21 +91,43 @@ jobs:
       - if: env.ANTHROPIC_API_KEY == ''
         id: open
         uses: ./.github/actions/open-model
-      # A small model on a CPU may need hours for a hard bug. Stop while there is time to say so
-      - id: yok
-        run: >-
-          timeout --signal=INT --kill-after=20m 5h
-          uv run yok issue "$ISSUE" --yes --comment --critic ${{ steps.open.outputs.options }}
-      - if: always()
-        run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
+        with:
+          effort: low
+      # The machines are not equally fast. When three teams are done or 90 minutes are over, nobody
+      # waits for the rest, but what those have by then still counts
+      - run: >-
+          timeout --signal=INT --kill-after=5m 90m
+          uv run yok issue "$ISSUE" --team ${{ matrix.team }} --enough 3
+          --progress ${{ needs.start.outputs.board }} ${{ steps.open.outputs.options }}
+          || [ $? -ge 124 ]
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: runs
+          name: team-${{ matrix.team }}
           path: runs
           if-no-files-found: ignore
+
+  judge:
+    needs: [start, team]
+    if: always() && needs.start.result == 'success' && needs.start.outputs.teams != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ParinTF/Yok
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - uses: actions/download-artifact@v8
+        with:
+          path: teams
+          pattern: team-*
+          merge-multiple: false
+      - run: uv run yok issue "$ISSUE" --judge teams --comment
+      - if: always()
+        run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
       # One HTML file that plays the whole job back. It opens in the browser, on a phone too
-      - if: always() && steps.yok.conclusion != 'skipped'
+      - if: always()
         run: uv run yok share --to replay.html || true
       - if: always()
         id: replay
@@ -67,8 +139,4 @@ jobs:
       - if: always() && steps.replay.outputs.artifact-url
         run: >-
           gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"
-          --body "[เล่นซ้ำทุกขั้นที่ AI ทำ](${{ steps.replay.outputs.artifact-url }})"
-      - if: failure() && steps.yok.conclusion == 'skipped'
-        run: >-
-          gh issue comment ${{ github.event.issue.number }} --repo "$GITHUB_REPOSITORY"
-          --body "เปิด AI ไม่ขึ้น ดูเหตุผลได้ที่ $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          --body "[เล่นซ้ำทุกขั้นที่ AI ทำ](${{ steps.replay.outputs.artifact-url }}) <!-- yok -->"

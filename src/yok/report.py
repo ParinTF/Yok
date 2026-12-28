@@ -19,14 +19,20 @@ REASONS = {
 
 MOST_SAMPLES = 3  # ตัวอย่างของแต่ละเรื่องที่รอคนตัดสิน
 CAREFUL = "**ระวัง**"  # นำหน้าหลักฐานที่คนควรดูเอง
+DONE = "สิ่งที่ทำ"
 
 
 def name(actor: str) -> str:
     """ชื่อที่คนอ่านเข้าใจ เช่น fixer-2 เป็น ตัวที่ 2"""
-    if actor == "tester":
-        return "คนเขียนเทสต์"
     role, _, number = actor.partition("-")
-    return {"fixer": f"ตัวที่ {number}", "critic": f"ตัวจับผิด {number}"}.get(role, actor)
+    words = {
+        "planner": "คนวางแผน",
+        "tester": "คนเขียนเทสต์",
+        "fixer": "ตัวที่",
+        "critic": "ตัวจับผิด",
+        "team": "ทีมที่",
+    }
+    return f"{words.get(role, role)} {number}".strip()
 
 
 def _disputes(disputes: Sequence[Dispute]) -> Iterator[str]:
@@ -41,30 +47,67 @@ def _disputes(disputes: Sequence[Dispute]) -> Iterator[str]:
         yield f"คนแก้บอกว่า: {answer}\n\n{listed}\n\n{shown}"
 
 
+def lasted(seconds: float) -> str:
+    """ใช้เวลาเท่าไร แบบที่คนพูดกัน"""
+    return f"{seconds:.0f} วินาที" if seconds < 120 else f"{seconds / 60:.0f} นาที"
+
+
 def objections(result: Result) -> list[str]:
     """เหตุผลที่คนแก้บอกว่าเทสต์เองที่ผิด คนอ่านจะได้รู้ว่าต้องเล่าอาการใหม่หรือแก้เทสต์"""
     reasons = dict.fromkeys(repair.objection for repair in result.repairs if repair.objection)
     return [f"คนแก้บอกว่าเทสต์ผิด: {reason}" for reason in reasons]
 
 
+def _crossed(result: Result) -> str:
+    """คำตอบที่เลือกผ่านเทสต์ของทีมอื่นแค่ไหน และเรื่องไหนที่ยังเห็นไม่ตรงกัน"""
+    cross = result.cross
+    writers = f"ที่ {cross.teams} ทีมเขียนโดยไม่เห็นของกัน"
+    if cross.sure:
+        lead = f"## มั่นใจ\n\nผ่านเทสต์ทั้ง {cross.tests} อัน{writers}"
+    elif cross.teams < 2:
+        lead = "## ยังไม่มั่นใจ\n\nมีทีมเดียวที่ทำทัน จึงไม่มีใครช่วยยืนยัน"
+    else:
+        ask = "เรื่องพวกนี้ยังเห็นไม่ตรงกัน ช่วยดูว่าใครถูก" if cross.against else "แต่ช่วยดูเรื่องนี้ก่อน"
+        lead = f"## ยังไม่มั่นใจ\n\nผ่าน {cross.passed} จาก {cross.tests} เทสต์{writers} {ask}"
+    doubts = "\n".join(
+        f"- {doubt}" for doubt in [*(test.note for test in cross.against), *cross.doubts]
+    )
+    refused = "\n".join(
+        f"- {dispute.proof.note}\n  - คนแก้บอกว่าเทสต์ผิด: {dispute.answer}" for dispute in cross.void
+    )
+    if refused:
+        why = "เพราะไม่มีคำตอบไหนผ่าน และทีมที่เขียนเองก็บอกว่ามันผิด"
+        refused = f"ไม่นับเทสต์ {len(cross.void)} อัน {why}\n\n{refused}"
+    rows = [
+        f"| {name(repair.actor)}{' (เลือก)' if repair is result.winner else ''} | {repair.model} "
+        f"| {len(result.missed.get(repair.actor, [])) if repair.solved else 'แก้ไม่สำเร็จ'} "
+        f"| {repair.lines} |"
+        for repair in result.repairs
+    ]
+    table = "| | โมเดล | ไม่ผ่านกี่เทสต์ | แก้กี่บรรทัด |\n|---|---|---|---|\n" + "\n".join(rows)
+    return "\n\n".join(filter(None, [lead, doubts, refused, table]))
+
+
 def report(job: Job, result: Result) -> str:
     winner = result.winner
     parts = [f"## งาน\n\n{result.title}"]
     if winner:
-        parts.append(f"## สิ่งที่แก้\n\n{winner.summary or 'ดูใน patch'}")
+        parts.append(f"## {DONE}\n\n{winner.summary or 'ดูใน patch'}")
+        if result.cross:
+            parts.append(_crossed(result))
         parts.append("## หลักฐาน\n\n" + "\n".join(f"- {line}" for line in result.evidence))
     else:
         parts.append("## ผล\n\n" + "\n\n".join(["ยังแก้ไม่ได้", *objections(result)]))
 
     if winner and winner.disputes:
         parts.append("## รอคนตัดสิน\n\n" + "\n\n".join(_disputes(winner.disputes)))
-    if winner and job.critic_rounds:
+    if winner and job.critic_rounds and not result.cross:
         found = [f"- เจอระหว่างแก้ และผู้ชนะผ่านแล้ว: {case.note}" for case in result.kept]
         if not winner.reviewed:
             found.append("- หยุดก่อนจะสรุปได้ จึงยังบอกไม่ได้ว่าไม่มีที่ผิดเหลืออยู่")
         parts.append("## ตัวจับผิด\n\n" + "\n".join(found or ["- หาที่ผิดไม่เจอ"]))
 
-    if len(result.repairs) > 1:
+    if len(result.repairs) > 1 and not result.cross:
         rows = [
             f"| {name(repair.actor)}{' (ชนะ)' if repair is winner else ''} | {repair.model} "
             f"| {REASONS[repair.reason] if repair.solved else 'ไม่ผ่าน'} "
@@ -75,5 +118,5 @@ def report(job: Job, result: Result) -> str:
         parts.append("## การแข่งขัน\n\n" + table + "\n".join(rows))
 
     tokens = f"{result.usage.total:,}"
-    parts.append(f"ใช้เวลา {result.seconds:.0f} วินาที และ {tokens} token")
+    parts.append(f"ใช้เวลา {lasted(result.seconds)} และ {tokens} token")
     return "\n\n".join(parts) + "\n"

@@ -19,6 +19,7 @@ from typing import Any
 from .browser import Browser, parse
 from .compare import blend, difference, explain, settle
 from .crawl import crawl
+from .hints import hints
 from .site import SCRATCH, App, SiteError, build
 
 SETTINGS = Path("/opt/yok/site.json")  # ต้อง build อะไร และเปิดยังไง
@@ -80,6 +81,11 @@ def check(
     return results
 
 
+def _tell(text: str) -> None:
+    """บอกไว้ท้ายสุด เพราะ AI ชอบอ่านแค่ท้ายๆ"""
+    print("\n\n".join(filter(None, [text, hints(text)])))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="pages")
     parser.add_argument("requests", nargs="*")
@@ -108,10 +114,10 @@ def main() -> int:
         else:
             walks = json.loads(BEFORE.read_text("utf-8"))
             result["walks"] = check(site, walks)
-            print(explain(site["old"], result["walks"]))
+            _tell(explain(site["old"], result["walks"]))
     except (SiteError, ValueError) as error:
         result["error"] = str(error)
-        print(error)
+        _tell(str(error))
     if not (args.record or args.build or args.requests):
         RESULT.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
     different = any(page["diff"] for pages in result["walks"] for page in pages)
