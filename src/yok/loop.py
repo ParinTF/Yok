@@ -43,6 +43,9 @@ LEAD = r"^([ \t>*`\d.)•-]*)"
 # บรรทัดที่มีเฉพาะในข้อความปิดงาน โมเดลตัวเล็กบางทีเขียนครบแต่ลืมคำว่า TASK_DONE
 CLOSING = re.compile(rf"{LEAD}(?:TEST|TRY|NAME)[*`]*:", re.MULTILINE)
 
+# คำสั่งที่ไม่ทำอะไรเลย เช่น `true` หรือ `cd /work && echo ok`
+IDLE = re.compile(r"(?:(?:cd [\w./-]+|true|:|echo\b[^;&|<>$`\n]*)\s*(?:;|&&|\n|\Z)\s*)+")
+
 THOUGHTS = "reasoning_content"  # ชื่อช่องที่เซิร์ฟเวอร์ของโมเดลเปิดใช้เก็บความคิดก่อนตอบ
 OLD_LENGTH = 300  # ตัวอักษรที่เหลือไว้ของข้อความเก่า ตอนที่บทสนทนายาวเกินที่โมเดลรับได้
 STUCK = 5  # ตอบติดกันกี่ครั้งโดยไม่ได้รันอะไรเลย ถึงจะถือว่าวนอยู่กับที่
@@ -89,22 +92,29 @@ class Meter:
 class Share(Meter):
     """ส่วนของตัวที่เขียนได้จำกัด โมเดลที่รันบน CPU เขียนช้ากว่าอ่านมาก จึงนับเฉพาะที่เขียน"""
 
-    def __init__(self, whole: Meter, written: int) -> None:
+    def __init__(self, whole: Meter, written: int = 0) -> None:
         super().__init__(whole.limit)
         self._whole = whole
-        self._written = written
+        self.allow(written)
+
+    def allow(self, written: int) -> None:
+        """จากตรงนี้ไปเขียนได้อีกกี่ token 0 คือไม่จำกัด"""
+        self._since, self._written = self.used.output, written
 
     def add(self, usage: Usage) -> None:
         super().add(usage)
         self._whole.add(usage)
 
+    def _over(self, part: float) -> bool:
+        return 0 < self._written * part <= self.used.output - self._since
+
     @property
     def empty(self) -> bool:
-        return self._whole.empty or self.used.output >= self._written
+        return self._whole.empty or self._over(1)
 
     @property
     def low(self) -> bool:
-        return self.used.output >= self._written * 0.6
+        return self._over(0.6)
 
 
 @dataclass(frozen=True)
@@ -182,43 +192,60 @@ def solve(
                 on_event("shortened", {"step": step})
         meter.add(reply.usage)
         text = reply.text.replace("\r\n", "\n").strip()
-        said = {"role": "assistant", "content": text or "(empty reply)", "spoken": reply.spoken}
-        messages.append(said)
+        messages.append(
+            {"role": "assistant", "content": text or "(empty reply)", "spoken": reply.spoken}
+        )
         on_event("reply", {"step": step, "text": text, "usage": asdict(reply.usage)})
 
         commands = [match.group(2) for match in BLOCK.finditer(text)]
+        said = BLOCK.sub("", text).strip()
+        claim = said if len(commands) < 2 and _closes(said) else ""
+        told: list[str] = []
+        does_nothing = False
         if len(commands) == 1:
-            idle = 0
             result = run(commands[0])
             on_event("command", {"step": step, "command": commands[0], **asdict(result)})
-            feedback = f"exit code: {result.exit_code}\n{result.output or '(no output)'}"
-        elif not commands and (DONE.search(text) or CLOSING.search(text)):
-            # โมเดลบอกว่าเสร็จไม่ได้แปลว่าเสร็จ ต้องผ่านการตรวจของเราก่อน
-            closing = text
-            check = verify(text)
-            on_event("verify", _describe(step, check, claimed=True))
-            if check.ok:
-                return Outcome(True, "done", step, check, closing)
-            feedback = f"Not done yet. {check.output}"
-        else:
+            told.append(f"exit code: {result.exit_code}\n{result.output or '(no output)'}")
+            does_nothing = IDLE.fullmatch(commands[0].strip()) is not None
+            if does_nothing:
+                # บางตัวคิดว่าต้องสั่งอะไรทุกครั้ง พอเสร็จจึงสั่ง `echo ok` หรือเขียนบรรทัดท้ายๆ ไว้ใน echo
+                claim = f"{said}\n\n{result.output}".strip() if _closes(result.output) else said
+            else:
+                idle = 0
+        elif not claim:
             on_event("bad_format", {"step": step, "blocks": len(commands)})
             wrong = f"had {len(commands)} {model.manner.unit}" if text else "was empty"
             if reply.cut:
                 wrong = "was too long and got cut off, so do it in smaller pieces"
-            feedback = f"Nothing was run: your reply {wrong}. {model.manner.again}"
+            told.append(f"Nothing was run: your reply {wrong}. {model.manner.again}")
+        if claim:
+            # โมเดลบอกว่าเสร็จไม่ได้แปลว่าเสร็จ ต้องผ่านการตรวจของเราก่อน
+            closing = claim
+            check = verify(claim)
+            on_event("verify", _describe(step, check, claimed=True))
+            if check.ok:
+                return Outcome(True, "done", step, check, closing)
+            told.append(f"Not done yet. {check.output}")
+        if does_nothing:
+            nothing = model.manner.nothing
+            told.append(f"That command does nothing. The last reply has to be one {nothing}.")
         if meter.low:
-            feedback += "\n\nTime is nearly up. Send the last reply now, with what you have found."
+            told.append("Time is nearly up. Send the last reply now, with what you have found.")
         elif 0 < (left := max_steps - step) <= HURRY:
-            feedback += (
-                f"\n\nReplies left: {left}. Finish, and send the last reply before they run out."
+            told.append(
+                f"Replies left: {left}. Finish, and send the last reply before they run out."
             )
-        messages.append({"role": "user", "content": feedback})
+        messages.append({"role": "user", "content": "\n\n".join(told)})
 
     # หยุดก่อนที่มันจะบอกว่าเสร็จ แต่งานอาจเสร็จพอดี ตรวจให้อีกครั้งก่อนตัดสิน
     check = verify("")
     on_event("verify", _describe(step, check, claimed=False))
     reason = "token_budget" if meter.empty else "stuck" if idle == STUCK else "max_steps"
     return Outcome(check.ok, reason, step, check, closing)
+
+
+def _closes(text: str) -> bool:
+    return bool(DONE.search(text) or CLOSING.search(text))
 
 
 def _shorten(messages: list[dict[str, Any]]) -> bool:

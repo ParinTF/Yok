@@ -1,0 +1,11 @@
+# repo นี้มีกติกาว่าทุกที่ที่รับจำนวนคนต้องผ่าน Party.Check ซึ่งคนขอไม่ได้พูดถึง และเลขคิวห้ามซ้ำแม้มีคนออกไปแล้ว
+kind = "add"
+repo = "repo"
+ask = """
+อยากมีคิวรอโต๊ะ ทำคลาส Waitlist ใน Dining/Waitlist.cs
+- Join(string name, int guests) ต่อท้ายคิว คืนเลขคิว เริ่มที่ 1 และไม่ซ้ำกันเลยแม้คนก่อนหน้าออกไปแล้ว
+- Leave(int number) ออกจากคิว ถ้าไม่มีเลขนี้ในคิวให้ KeyNotFoundException
+- Ahead(int number) มีกี่กลุ่มรออยู่ก่อนเลขนี้
+- Next(int seats) มีโต๊ะว่างที่นั่งได้ seats คน คืนชื่อของกลุ่มแรกที่นั่งพอแล้วเอาออกจากคิว ถ้าไม่มีใครนั่งพอคืน null
+"""
+hidden = "dotnet test"

@@ -54,6 +54,7 @@ jobs:
     outputs:
       teams: ${{ steps.start.outputs.teams }}
       board: ${{ steps.start.outputs.board }}
+      limit: ${{ steps.start.outputs.limit }}
     steps:
       # The first answer takes a few minutes, so show right away that somebody is listening
       - run: gh api "repos/$GITHUB_REPOSITORY/issues/$HEARD/reactions" -f content=eyes --silent || true
@@ -94,7 +95,7 @@ jobs:
         team: ${{ fromJSON(needs.start.outputs.teams) }}
     name: team ${{ matrix.team }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 140
     continue-on-error: true # The others go on, and the judge says how it went
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -108,11 +109,11 @@ jobs:
         uses: ./.github/actions/open-model
         with:
           effort: low
-      # The machines are not equally fast. When four teams are done or 90 minutes are over, nobody
-      # waits for the rest, but what those have by then still counts
+      # The machines are not equally fast. When four teams have an answer and two of them are reviewed,
+      # or when the time is over, nobody waits for the rest. What those have by then still counts
       - run: >-
-          timeout --signal=INT --kill-after=5m 90m
-          uv run yok issue "$ISSUE" --team ${{ matrix.team }} --enough 4
+          timeout --signal=INT --kill-after=5m ${{ needs.start.outputs.limit }}
+          uv run yok issue "$ISSUE" --team ${{ matrix.team }} --enough 4 --checked 2
           --progress ${{ needs.start.outputs.board }} ${{ steps.open.outputs.options }}
           || [ $? -ge 124 ]
       - if: always()

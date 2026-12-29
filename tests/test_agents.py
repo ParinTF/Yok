@@ -40,9 +40,10 @@ def done(**fields):
 
 
 def ask(bench, replies, suite="", approve=lambda proof: "", **changes):
-    """ให้คนเขียนเทสต์ทำงานตามคำตอบที่เตรียมไว้"""
+    """ให้คนเขียนเทสต์ทำงานตามคำตอบที่เตรียมไว้ พอถูกถามต่อว่ายังขาดอะไร ก็ส่งคำตอบสุดท้ายอีกครั้ง"""
     table = replace(bench.bench, **changes)
-    return write_test(table, bench.lab, demo.BUG, Scripted(replies), suite, approve)
+    script = Scripted([*replies, replies[-1]])
+    return write_test(table, bench.lab, demo.BUG, script, suite, approve)
 
 
 @pytest.fixture
@@ -54,8 +55,9 @@ def ten(bench):
 
 
 def told(bench, actor):
-    """เหตุผลที่เราตีกลับ เรียงตามลำดับ"""
-    return [e.output for e in bench.events if e.actor == actor and e.kind == "verify" and not e.ok]
+    """เหตุผลที่เราตีกลับ เรียงตามลำดับ ไม่นับที่ถามต่อตอนเทสต์ใช้ได้แล้ว"""
+    back = [e.output for e in bench.events if e.actor == actor and e.kind == "verify" and not e.ok]
+    return [output for output in back if not output.startswith("That test counts")]
 
 
 @pytest.mark.parametrize(
@@ -97,6 +99,7 @@ def test_tester_is_sent_back_until_the_test_really_shows_the_bug(bench):
         done(TEST=f"{TEN} -k nothing"),
         done(TEST=f'{TEN} -k "ten'),
         done(TEST=TEN, SUITE=f"{SUITE} |"),
+        bash("ls"),
         "ใช้ 10 ชิ้น\n" + done(TEST=TEN, SUITE=SUITE),
     ]
     proof, suite = ask(bench, replies)
@@ -169,7 +172,7 @@ def test_old_tests_are_known_by_their_place_or_their_content():
 
 def test_person_can_ask_for_a_different_test(bench):
     wishes = iter(["ขอเป็น 11 ชิ้นด้วย", ""])
-    replies = [new_test("test_ten_pieces", 900, 10), done(TEST=TEN), bash("true"), done(TEST=TEN)]
+    replies = [new_test("test_ten_pieces", 900, 10), done(TEST=TEN), bash("ls"), done(TEST=TEN)]
     assert ask(bench, replies, SUITE, lambda proof: next(wishes))
     assert "ขอเป็น 11 ชิ้นด้วย" in told(bench, "tester")[0]
 
@@ -189,6 +192,23 @@ def test_a_test_that_breaks_before_it_checks_anything_is_no_proof(bench):
 
 def test_tester_that_never_succeeds_gives_nothing(bench):
     assert ask(bench, [bash("true")], max_steps=1) is None
+
+
+def test_the_test_writer_is_asked_once_what_its_test_lets_through(bench):
+    more = bash("echo '# ราคาสุทธิรวม VAT' >> tests/test_ten_pieces.py")
+    first = [new_test("test_ten_pieces", 900, 10), done(TEST=TEN, SUITE=SUITE)]
+    proof, _ = ask(bench, [*first, more, "ครบแล้ว\n" + done(TEST=TEN, SUITE=SUITE)])
+    assert "# ราคาสุทธิรวม VAT" in proof.patch.decode() and proof.note == "ครบแล้ว"
+    (asked,) = [e for e in bench.events if e.kind == "look_back"]
+    (question,) = [e.output for e in bench.events if e.kind == "verify" and not e.ok]
+    assert any("ซื้อตั้งแต่ 10 ชิ้นขึ้นไปลด 10%" in place for place in asked.places)
+    assert all(place in question for place in asked.places) and "start with number" in question
+    assert [e.kind for e in bench.events].count("proof") == 1  # คนได้ดูแค่อันสุดท้าย
+
+    # หมดรอบก่อนจะตอบ เทสต์แรกก็ยังใช้ได้
+    bench.events.clear()
+    proof, _ = ask(bench, first, max_steps=2)
+    assert "VAT" not in proof.patch.decode() and [e.kind for e in bench.events][-1] == "answer"
 
 
 def repair(bench, proof, commands, critic_rounds=0, max_steps=30, **scripts):
@@ -346,6 +366,13 @@ def test_people_do_not_get_words_they_cannot_read(bench, ten):
     assert work.solved and "进来" in work.summary
 
 
+def test_rewriting_only_what_people_read_is_enough(bench):
+    mixed = "เทสต์ใหม่目前ยังล้มอยู่\n" + done(TEST=TEN, SUITE=SUITE)
+    again = "เทสต์ใหม่ตอนนี้ยังล้มอยู่\n```bash\necho ok\n```"  # ไม่ได้ส่งคำสั่งรันเทสต์มาซ้ำ
+    proof, suite = ask(bench, [new_test("test_ten_pieces", 900, 10), mixed, again])
+    assert (proof.command, suite, proof.note) == (TEN, SUITE, "เทสต์ใหม่ตอนนี้ยังล้มอยู่")
+
+
 def test_a_fix_finished_on_the_last_step_is_reviewed_too(bench, ten):
     scripts = {"fixer_1": [RIGHT], "critic_1": [done(TEST="none")]}
     work = repair(bench, ten, [TEN, SUITE], critic_rounds=1, max_steps=1, **scripts)
@@ -359,3 +386,35 @@ def test_a_fix_finished_on_the_last_step_is_reviewed_too(bench, ten):
     work = repair(bench, ten, [TEN, SUITE], critic_rounds=1, max_steps=1, **scripts)
     (dispute,) = work.disputes  # แก้ต่อไม่ทันแล้ว แต่คนอ่านต้องได้รู้
     assert work.solved and dispute.proof.note == "9 ชิ้นก็ได้ลด" and dispute.answer == TOO_LATE
+
+
+BANNER = """from .pricing import BULK_QTY
+
+
+def banner(qty):
+    return "ลดแล้ว" if qty > BULK_QTY else ""
+"""
+
+
+@pytest.mark.parametrize("also", [True, False])
+def test_the_fixer_is_asked_once_about_places_written_the_same_way(shop, image, ten, also):
+    for name in ("banner.py", "old_banner.py"):
+        (shop / "shop" / name).write_text(BANNER, encoding="utf-8")
+    events = []
+
+    def record(actor, kind, data):
+        events.append((kind, data))
+
+    remove = bash("rm shop/old_banner.py")
+    there = bash("sed -i 's/qty > BULK/qty >= BULK/' shop/banner.py")
+    done = ["แก้แล้ว\nTASK_DONE", "แก้ครบแล้ว\nTASK_DONE"]
+    replies = [remove, RIGHT, done[0], *([there] if also else []), done[1]]
+    with Lab(snapshot(shop), image) as lab:
+        goal = BugGoal(lab, demo.BUG, ("tests",), [ten.command, SUITE], ten.output, ten)
+        repair = fix(Bench(Meter(10**9), record), goal, 1, lambda actor: Scripted(replies))
+    (asked,) = [data["places"] for kind, data in events if kind == "look_back"]
+    assert asked == ['shop/banner.py:5 return "ลดแล้ว" if qty > BULK_QTY else ""']
+    (told,) = [data["output"] for kind, data in events if kind == "verify" and not data["ok"]]
+    assert asked[0] in told and told.endswith(WHOLE_STORY)
+    assert repair.solved and repair.summary == "แก้ครบแล้ว"
+    assert (b"shop/banner.py" in repair.patch) == also

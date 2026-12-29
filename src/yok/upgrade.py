@@ -10,7 +10,7 @@ import os
 import re
 import shlex
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -29,8 +29,10 @@ from .prepare import prepare
 from .sandbox import Sandbox, SandboxError, ensure_image, snapshot
 from .session import Job, JobError, Listen, Result, Run, compete, open_run, preparing
 from .sqlserver import TERMS, SqlServer
+from .web import events
 
 STEP_TIMEOUT = 300  # build ครั้งแรกต้องโหลด package ด้วย
+MOST_TOLD = 1500  # ตัวอักษรของผลตรวจที่บอกคนตอนทำไม่สำเร็จ
 
 SETTINGS = "/opt/yok/site.json"
 BEFORE = "/opt/yok/before.json"
@@ -61,6 +63,39 @@ class Walk(Proof):
 def run(job: UpgradeJob, model_for: ModelFor, listen: Listen) -> Result:
     with opened(job, listen) as (goal, run_):
         return compete(job, goal, run_, model_for)
+
+
+def check(job: UpgradeJob) -> None:
+    """ดูก่อนเปิดเครื่องว่ามีเว็บให้ย้ายไหม และมีอะไรที่คนต้องตัดสินใจก่อนหรือเปล่า"""
+    project, _ = dotnet.find_site(job.repo, job.project)
+    _seeds(job, project)
+
+
+def stuck(folders: Iterable[Path]) -> list[str]:
+    """ผลตรวจครั้งสุดท้ายของแต่ละทีม บอกคนที่รออยู่ว่าติดตรงไหน"""
+    told = []
+    for folder in folders:
+        last = [event for event in events(folder) if event["event"] in ("verify", "error")][-1:]
+        told += [str(event.get("output") or event.get("message", "")) for event in last]
+    return [
+        f"```\n{output[:MOST_TOLD].strip()}\n```" for output in dict.fromkeys(filter(None, told))
+    ]
+
+
+def best(folders: Iterable[Path]) -> Path | None:
+    """งานที่ย้ายสำเร็จ และเหลือเรื่องให้คนตัดสินน้อยสุด ถ้าเท่ากันเอาที่แก้น้อยสุด"""
+    ranked = []
+    for folder in folders:
+        try:
+            summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:  # หมดเวลาก่อน
+            continue
+        ranked += [
+            (racer["disputes"], racer["lines"], folder)
+            for racer in summary["racers"]
+            if racer["actor"] == summary["winner"]
+        ]
+    return min(ranked)[-1] if ranked else None
 
 
 @contextmanager
@@ -143,7 +178,8 @@ def _seeds(job: UpgradeJob, project: str) -> dict[str, Path] | None:
     if not job.accept_eula:
         raise JobError(
             f"เว็บนี้ใช้ SQL Server ({used}) จะเปิดรุ่น Developer ให้ในคอนเทนเนอร์\n"
-            f"อ่านเงื่อนไขของ Microsoft ที่ {TERMS} ถ้ายอมรับให้ใส่ --accept-eula\n"
+            f"อ่านเงื่อนไขของ Microsoft ที่ {TERMS}\n"
+            "ถ้ายอมรับให้ใส่ --accept-eula หรือติ๊กช่องยอมรับใน issue\n"
             "ถ้าเว็บเปิดได้โดยไม่ต้องใช้ SQL Server ให้ใส่ --db none"
         )
     seeds = {name or (names[0] if len(names) == 1 else ""): file for name, file in job.databases}

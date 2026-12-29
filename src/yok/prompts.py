@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from .lab import Lab
 from .loop import HOW
 from .pages.compare import NOTES
+from .twins import Place
 
 DEFAULT_TASK = "แก้โค้ดให้เทสต์ที่ล้มอยู่ผ่าน"
 
@@ -60,6 +61,12 @@ FIND_BUG = {
     "fail now because of the bug, so leave out what works already.",
     "asked": "reported the bug",
     "cause": "the bug",
+    "lead": "The report tells what one person saw, and the same cause often breaks more than that. "
+    "What the comments in the code say should happen:",
+    "each": "Think of what you would see if the same cause broke this one too: after everything "
+    "that changes something was called, in what was passed in, and in everything else that does "
+    "the same work. Try exactly that on the code as it is now, and add a check for what turns out "
+    "to be broken. What works already stays out.",
 }
 DEFINE_NEW = {
     "job": "Someone asked for something new in the repository at /work, inside a Linux container. "
@@ -74,7 +81,23 @@ DEFINE_NEW = {
     "test what it says, and correct that one expectation in the old test.",
     "asked": "asked for it",
     "cause": "the missing part",
+    "lead": "What the comments in the code say should happen counts for the new thing too, where "
+    "it fits:",
+    "each": "Think of what the new thing would have to do for it to be true, and add a check if "
+    "your test does not have one.",
 }
+
+# คนเขียนเทสต์อ่านโค้ดไว้แล้ว ถามต่อเลยจึงใช้เวลาน้อยกว่าให้ตัวจับผิดหาทีหลัง และคนแก้จะได้แก้ทีเดียวครบ
+CLOSER = """\
+That test counts. Before an engineer starts on it, look for what it lets through. {lead}
+
+{listed}
+
+Take them one at a time, and start with number {numbers}. {each} Copy the sentence into a comment \
+next to its check, and check only what the sentence itself says.
+
+Run the test again if you changed it, and make sure that it still fails because of {cause}. Then \
+send the last reply again, for the whole test. If there is nothing to add, just send it again."""
 
 SECOND_LOOK = """\
 {bug}
@@ -182,6 +205,26 @@ things. For each of them think of what you would see if it were not true, and lo
 that: after everything that changes something was called, in what was passed in, and in everything \
 else that does the same work. Then go on with the others."""
 CHANGED = " Where the request says otherwise, the request counts."
+
+LOOK_BACK = (
+    "The checks pass. Before you hand it in, look once more at what your own test would not show."
+)
+SIMILAR = """\
+These lines do something like what you changed, and you left them as they are:
+
+{lines}
+
+If the same thing goes wrong there, change them too."""
+UNUSED = """\
+The code around it uses this, and what you added does not:
+
+{lines}
+
+If it applies to what you added, use it."""
+SEND_AGAIN = (
+    "Keep what you have changed so far. If you change more, run the tests again. Then send the "
+    "last reply again. If nothing has to change, just send it again."
+)
 
 CORRECTED = """
 
@@ -336,16 +379,18 @@ NEW_STYLES = (
 )
 
 # ตัวจับผิดของแต่ละทีมเริ่มดูจากคนละเรื่อง เรื่องที่ทีมหนึ่งมองข้ามอีกทีมจะได้เห็น
+# ที่ผิดแบบเดียวกันในอีกที่ กับที่คอมเมนต์สัญญาไว้ ถูกถามไปก่อนแล้ว ตัวจับผิดจึงเริ่มจากเรื่องอื่นด้วย
 FOCUS = (
     "Start with what the documentation and the comments promise.",
-    "Start with the same mistake in other places, and with what else uses the code that changed.",
+    "Start with what worked before: other values, callers and files that the change touches, and "
+    "what comes out there now.",
     "Start with the values right next to each limit, then empty, zero, negative and repeated ones.",
     "Start with what goes in and out: who else holds it, and what is left of it after a refusal.",
 )
 NEW_FOCUS = (
     "Start with the sentences of the request, one at a time.",
-    "Start with what the documentation, the comments and the helpers of the repository ask of code "
-    "like this.",
+    "Start with two things at once: the same one given twice, two at the same moment, or the same "
+    "steps in another order.",
     *FOCUS[2:],
 )
 
@@ -360,6 +405,11 @@ UPGRADE_STYLES = (
 
 def tester(new: bool, lab: Lab) -> str:
     return TESTER.format(rules=_rules(lab), sums=SUMS, **(DEFINE_NEW if new else FIND_BUG))
+
+
+def look_closer(new: bool, listed: str, numbers: str) -> str:
+    kind = DEFINE_NEW if new else FIND_BUG
+    return CLOSER.format(listed=listed, numbers=numbers, **kind)
 
 
 def planner(lab: Lab) -> str:
@@ -403,6 +453,16 @@ def critic(new: bool, turn: int, tag: str, lab: Lab) -> str:
         focus=focus[(turn - 1) % len(focus)],
         **(BREAK_NEW if new else BREAK_FIX),
     )
+
+
+def look_back(similar: Sequence[Place], unused: Sequence[Place]) -> str:
+    """ถามกลับหนึ่งครั้งก่อนรับงาน ว่างถ้าค้นแล้วไม่เจออะไรที่ควรดู"""
+    parts = [
+        text.format(lines="\n".join(f"    {place}" for place in places))
+        for text, places in ((SIMILAR, similar), (UNUSED, unused))
+        if places
+    ]
+    return "\n\n".join([LOOK_BACK, *parts, SEND_AGAIN]) if parts else ""
 
 
 def upgrader(

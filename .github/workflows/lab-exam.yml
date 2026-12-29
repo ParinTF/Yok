@@ -1,0 +1,23 @@
+name: lab-exam
+'on':
+  push:
+    branches:
+    - ci
+permissions:
+  contents: read
+jobs:
+  sit:
+    strategy:
+      fail-fast: false
+      matrix:
+        task:
+        - paging
+        - vat
+        - add-coupon
+        - change-tier
+        - csv
+    name: ${{ matrix.task }}
+    uses: ./.github/workflows/lab-issue.yml
+    with:
+      task: ${{ matrix.task }}
+      wish: ${{ contains(fromJSON('["add-coupon","change-tier"]'), matrix.task) && 'add' || 'bug' }}

@@ -75,9 +75,51 @@ def test_longer_fence_can_hold_backticks():
     assert ran == [script]
 
 
-def test_command_wins_when_done_comes_in_the_same_reply():
-    _, ran, *_ = play(Recorded(bash("ls") + "\n\nTASK_DONE", "TASK_DONE"))
-    assert ran == ["ls"]
+def test_a_command_in_the_last_reply_is_run_before_the_check():
+    # บางตัวสั่งดูอะไรอีกนิดทุกครั้งที่บอกว่าเสร็จ ถ้ารอให้มันส่งมาแต่ข้อความอาจไม่จบสักที
+    last = bash("ls") + "\n\nTASK_DONE"
+    model = Recorded(last, last)
+    outcome, ran, claims, _ = play(model, checks=[False, True])
+    assert ran == ["ls", "ls"] and claims[0].split() == ["ลองดู", "TASK_DONE"]
+    assert (outcome.solved, outcome.steps) == (True, 2)
+    told = model.seen[1][-1]["content"]
+    assert "boom" in told and "FAILED (failures=1)" in told
+
+
+@pytest.mark.parametrize("command", ["true", ":", "echo ok", "cd /work && echo 'all done'"])
+def test_a_command_that_does_nothing_means_done(command):
+    model = Recorded(bash(command), bash(command), "TASK_DONE")
+    outcome, ran, claims, _ = play(model, checks=[False, True])
+    assert claims == ["ลองดู", "ลองดู"]  # ข้อความที่มาด้วยกันคือข้อความปิดงาน
+    assert (outcome.solved, outcome.steps, outcome.closing) == (True, 2, "ลองดู")
+    told = model.seen[1][-1]["content"]
+    assert "FAILED (failures=1)" in told and "The last reply has to be one with no bash" in told
+
+
+def test_the_last_lines_can_come_from_echo():
+    script = "echo 'TEST: pytest -q new.py'; echo TASK_DONE"
+    model, claims = Recorded(bash(script)), []
+
+    def verify(text):
+        claims.append(text)
+        return Check(True, "")
+
+    said = CommandResult(0, "TEST: pytest -q new.py\nTASK_DONE")
+    solve("งาน", model, lambda _: said, verify, system="sys", meter=Meter(10**9))
+    assert claims == ["ลองดู\n\nTEST: pytest -q new.py\nTASK_DONE"]
+
+
+@pytest.mark.parametrize("command", ["echo hi > a.txt", "echo $(ls)", "true && ls", "ls"])
+def test_other_commands_are_not_a_way_to_say_done(command):
+    outcome, ran, claims, _ = play(Recorded(bash(command), "TASK_DONE"))
+    assert ran == [command] and claims == ["TASK_DONE"]
+
+
+def test_stops_a_model_that_keeps_doing_nothing():
+    model = Recorded(*["```bash\ntrue\n```"] * 9)
+    outcome, _, claims, _ = play(model, checks=[False])
+    assert (outcome.reason, outcome.steps, claims) == ("stuck", 5, [""])
+    assert "That command does nothing" in model.seen[1][-1]["content"]
 
 
 def test_checks_once_more_when_steps_run_out():
@@ -127,6 +169,19 @@ def test_someone_with_a_small_share_is_told_to_wrap_up():
     told = [message["content"] for message in model.seen[-1] if message["role"] == "user"]
     assert ["Time is nearly up" in text for text in told] == [False, False, True]
     assert whole.used.output == 30 and not whole.empty  # ที่เหลือของงานยังทำต่อได้
+
+
+def test_a_share_can_begin_in_the_middle():
+    share = Share(Meter(10_000))
+    share.add(Usage(output=5_000))
+    assert not share.low and not share.empty  # ยังไม่ได้จำกัดอะไร
+    share.allow(100)
+    share.add(Usage(output=59))
+    assert not share.low
+    share.add(Usage(output=1))
+    assert share.low and not share.empty
+    share.add(Usage(output=40))
+    assert share.empty
 
 
 def test_verify_can_read_what_the_model_said():

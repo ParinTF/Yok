@@ -1,0 +1,10 @@
+name: lab
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  idle:
+    runs-on: ubuntu-latest
+    steps:
+      - run: date

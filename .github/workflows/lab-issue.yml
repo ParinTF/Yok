@@ -1,0 +1,116 @@
+name: lab-issue
+'on':
+  workflow_call:
+    inputs:
+      task:
+        type: string
+        required: true
+      wish:
+        type: string
+        default: bug
+permissions:
+  contents: read
+env:
+  ISSUE: me/shop#12
+  FAKE_GH: /home/runner/work/_temp/hub
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TEAMS: ${{ vars.YOK_TEAMS || (secrets.ANTHROPIC_API_KEY && 2 || 5) }}
+    outputs:
+      teams: ${{ steps.start.outputs.teams }}
+      board: ${{ steps.start.outputs.board }}
+    steps:
+    - uses: actions/checkout@v6
+    - uses: ./.github/actions/uv
+    - run: 'uv run python lab/hub.py make ${{ inputs.task }}
+
+        chmod +x $FAKE_GH/bin/gh && echo "$FAKE_GH/bin" >> $GITHUB_PATH'
+    - if: env.ANTHROPIC_API_KEY == '' && (inputs.wish == 'add' || contains(github.event.issue.labels.*.name, 'enhancement'))
+      id: open
+      uses: ./.github/actions/open-model
+      with:
+        effort: low
+    - id: start
+      run: uv run yok issue "$ISSUE" --board "$TEAMS" ${{ steps.open.outputs.options }}
+    - if: failure() && steps.start.conclusion != 'failure'
+      run: gh issue comment 12 --repo "$GITHUB_REPOSITORY" --body "เปิดเครื่องไม่สำเร็จ [ดูว่าติดตรงไหน](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) <!-- yok -->"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: hub-${{ inputs.task }}
+        path: /home/runner/work/_temp/hub
+        include-hidden-files: true
+  team:
+    needs: start
+    if: needs.start.outputs.teams != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        team: ${{ fromJSON(needs.start.outputs.teams) }}
+    name: team ${{ matrix.team }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+    - uses: actions/checkout@v6
+    - uses: ./.github/actions/uv
+    - uses: actions/download-artifact@v8
+      with:
+        name: hub-${{ inputs.task }}
+        path: /home/runner/work/_temp/hub
+    - run: chmod +x $FAKE_GH/bin/gh && echo "$FAKE_GH/bin" >> $GITHUB_PATH; mkdir -p $FAKE_GH/remote.git/refs/heads $FAKE_GH/remote.git/refs/tags $FAKE_GH/remote.git/objects/info $FAKE_GH/remote.git/branches; which gh
+    - if: env.ANTHROPIC_API_KEY == ''
+      id: open
+      uses: ./.github/actions/open-model
+      with:
+        effort: low
+    - run: timeout --signal=INT --kill-after=5m 90m uv run yok issue "$ISSUE" --team ${{ matrix.team }} --enough 4 --checked 2 --progress ${{ needs.start.outputs.board }} ${{ steps.open.outputs.options }} || [ $? -ge 124 ]
+    - if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.task }}-team-${{ matrix.team }}
+        path: runs
+        if-no-files-found: ignore
+    - if: always()
+      run: lscpu | grep 'Model name'; cat $FAKE_GH/comments.json | head -c 3000; grep -E 'print_timing|eval time' ~/open-model/server.log | tail -4 || true
+  judge:
+    needs:
+    - start
+    - team
+    if: always() && needs.start.result == 'success' && needs.start.outputs.teams != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v6
+    - uses: ./.github/actions/uv
+    - uses: actions/download-artifact@v8
+      with:
+        name: hub-${{ inputs.task }}
+        path: /home/runner/work/_temp/hub
+    - run: chmod +x $FAKE_GH/bin/gh && echo "$FAKE_GH/bin" >> $GITHUB_PATH; mkdir -p $FAKE_GH/remote.git/refs/heads $FAKE_GH/remote.git/refs/tags $FAKE_GH/remote.git/objects/info $FAKE_GH/remote.git/branches; which gh
+    - uses: actions/download-artifact@v8
+      with:
+        path: teams
+        pattern: ${{ inputs.task }}-team-*
+        merge-multiple: false
+    - run: uv run yok issue "$ISSUE" --judge teams --comment --progress ${{ needs.start.outputs.board }}
+    - if: always()
+      run: cat runs/2*/report.md >> "$GITHUB_STEP_SUMMARY" || true
+    - if: always()
+      run: uv run yok share --to replay-${{ inputs.task }}.html || true
+    - if: always()
+      id: replay
+      uses: actions/upload-artifact@v7
+      with:
+        path: replay-${{ inputs.task }}.html
+        archive: false
+        if-no-files-found: ignore
+    - if: always() && steps.replay.outputs.artifact-url
+      run: gh issue comment 12 --repo "$GITHUB_REPOSITORY" --body "[เล่นซ้ำทุกขั้นที่ AI ทำ](${{ steps.replay.outputs.artifact-url }}) <!-- yok -->"
+    - if: always()
+      run: uv run python lab/hub.py grade ${{ inputs.task }} runs teams

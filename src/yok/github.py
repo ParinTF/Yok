@@ -52,6 +52,13 @@ class Enough(BaseException):
 FOLDER = re.compile(r"^### (?:โฟลเดอร์|Folder)[ \t]*\n+(.+)\n*", re.MULTILINE)
 WISH = re.compile(r"^### (?:อยากให้ทำอะไร|What to do)[ \t]*\n+(.+)\n*", re.MULTILINE)
 NEW = re.compile(r"ของใหม่|something new", re.IGNORECASE)
+MOVE = re.compile(r"\.NET", re.IGNORECASE)
+TERMS = re.compile(r"^- \[([ xX])\] .*SQL Server.*\n?", re.MULTILINE)  # ช่องที่ติ๊กว่ายอมรับเงื่อนไข
+# หน้าที่อยากให้เทียบเพิ่มตอนย้ายเว็บ เขียนบรรทัดละหน้า เช่น /api/orders/1
+VISIT = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?`?((?:GET )?/\S*?|FORM /\S+ \S+?|POST /\S+(?: \{.*\})?)`?[ \t]*$",
+    re.MULTILINE,
+)
 
 MINE = "<!-- yok -->"  # ปิดท้ายทุกข้อความของ yok จะได้ไม่อ่านคำตอบของตัวเองเป็นคำสั่ง
 # ก่อนหน้านั้นบอกว่ารับเรื่องแล้ว ทำแล้ว หรือลองแล้วไม่สำเร็จ โดยรวมถึงข้อความเลขไหน
@@ -107,11 +114,12 @@ class Issue:
     @property
     def fix_title(self) -> str:
         told = self._asked()[self.done] or self.title
-        return f"{'เพิ่ม' if self.new else 'แก้'} #{self.number}: {told.splitlines()[0]}"[:100]
+        what = "ย้ายรุ่น" if self.move else "เพิ่ม" if self.new else "แก้"
+        return f"{what} #{self.number}: {told.splitlines()[0]}"[:100]
 
     def _asked(self) -> list[str]:
         title = re.sub(r"^yok:\s*", "", self.title, flags=re.IGNORECASE)
-        body = WISH.sub("", FOLDER.sub("", self.body))
+        body = TERMS.sub("", WISH.sub("", FOLDER.sub("", self.body)))
         first = f"{title}\n\n{re.sub(r'^### .*$', '', body, flags=re.MULTILINE).strip()}".strip()
         return [first, *self.replies]
 
@@ -120,6 +128,22 @@ class Issue:
         """ขอของใหม่ ไม่ได้แจ้งว่ามีอะไรพัง ดูจากแบบฟอร์ม หรือป้ายที่ GitHub มีให้ทุก repo"""
         found = WISH.search(self.body)
         return bool(NEW.search(found[1])) if found else "enhancement" in self.labels
+
+    @property
+    def move(self) -> bool:
+        """ขอให้ย้ายเว็บ .NET ไปรุ่นใหม่ พอย้ายแล้ว ที่ตอบต่อมาคือเรื่องอื่นที่อยากให้แก้"""
+        found = WISH.search(self.body)
+        return bool(found and MOVE.search(found[1])) and not self.done
+
+    @property
+    def visits(self) -> tuple[str, ...]:
+        """หน้าที่บอกมาว่าอยากให้เทียบด้วย"""
+        return tuple(VISIT.findall(self.text))
+
+    @property
+    def terms(self) -> bool:
+        """ยอมรับเงื่อนไขของ SQL Server แล้ว"""
+        return any(mark != " " for mark in TERMS.findall(self.body))
 
     def place(self, checkout: Path) -> Path:
         """โฟลเดอร์ที่ issue นี้พูดถึง"""
@@ -223,9 +247,16 @@ def comment(issue: Issue, text: str, mark: str = "") -> str:
     return link.rpartition("-")[2]
 
 
-def open_board(issue: Issue, count: int, plan: str = "", names: Sequence[str] = ()) -> str:
+def open_board(
+    issue: Issue, count: int, plan: str = "", names: Sequence[str] = (), wait: str = ""
+) -> str:
     """ข้อความเดียวที่ทุกทีมใช้บอกว่าถึงไหนแล้ว และใช้ดูชื่อที่ตกลงกัน คืนเลขของข้อความ"""
-    lead = f"รับเรื่องแล้ว ให้ {count} ทีมทำแยกกันโดยไม่เห็นกัน แล้วจะเอาเทสต์ของทุกทีมมาสอบไขว้"
+    after = (
+        "ทีมไหนย้ายเสร็จและทุกหน้ายังตอบเหมือนเดิมก่อน จะเอาของทีมนั้น"
+        if issue.move
+        else "แล้วจะเอาเทสต์ของทุกทีมมาสอบไขว้"
+    )
+    lead = f"รับเรื่องแล้ว ให้ {count} ทีมทำแยกกันโดยไม่เห็นกัน {after} {wait}".strip()
     rows = "\n".join(f"| {number} | กำลังเปิดเครื่อง |" for number in range(1, count + 1))
     parts = [lead, f"| ทีม | ตอนนี้ |\n|---|---|\n{rows}"]
     if plan:
@@ -245,26 +276,35 @@ def agreed(issue: Issue, board: str) -> list[str]:
 
 
 class Board:
-    """บอกความคืบหน้าของทีมหนึ่งในข้อความที่ทุกทีมใช้ร่วมกัน และหยุดเมื่อทีมอื่นเสร็จพอแล้ว"""
+    """บอกความคืบหน้าของทีมหนึ่งในข้อความที่ทุกทีมใช้ร่วมกัน และหยุดเมื่อมีคำตอบพอแล้ว"""
 
     # วินาที GitHub จำกัดจำนวนครั้งที่เรียกได้ต่อชั่วโมง
     EVERY = 180  # บอกความคืบหน้า
     LOOK = 60  # ดูว่าทีมอื่นเสร็จหรือยัง
 
     FINISHED = "เสร็จแล้ว"
+    # คนมองไม่เห็น แต่ทีมอื่นอ่านออกว่าทีมนี้มีคำตอบแล้ว เหลือแค่ตัวจับผิด
+    ANSWERED = "<!-- answered -->"
     WORDS = {
+        "look_back": "กำลังดูอีกรอบว่ายังขาดอะไร",
         "proof": "เขียนเทสต์แล้ว",
         "claim": "กำลังตรวจในสำเนาสะอาด",
         "passed": "แก้ผ่านแล้ว ตัวจับผิดกำลังหาที่ผิด",
         "caught": "โดนจับผิด กำลังแก้ใหม่",
         "appeal": "คนแก้เถียงว่าเทสต์ผิด",
         "cleared": "ตัวจับผิดหาที่ผิดไม่เจอ",
+        "visiting": "กำลังเปิดเว็บเดิมดูทุกหน้า",
+        "pages": "จดคำตอบของเว็บเดิมแล้ว",
     }
 
-    def __init__(self, repo: str, number: str, team: int, enough: int = 0) -> None:
+    def __init__(
+        self, repo: str, number: str, team: int, enough: int = 0, checked: int = 1
+    ) -> None:
         self._place = f"repos/{repo}/issues/comments/{number}"
         self._team = team
-        self._enough = enough  # ทีมอื่นต้องเสร็จกี่ทีมถึงจะไม่ต้องรอทีมนี้ 0 คือรอเสมอ
+        self._enough = enough  # มีคำตอบแล้วกี่ทีมถึงจะไม่ต้องรอทีมนี้ 0 คือรอเสมอ
+        self._checked = checked  # และทีมอื่นตรวจเสร็จแล้วกี่ทีม
+        self._answered = False
         self._over = False
         self._words = ""
         self._steps = 0
@@ -284,8 +324,10 @@ class Board:
             self._words = "ใช้เท่าที่ทำไว้" if self._over else "หยุดกลางทาง"
         else:
             self._words = self.WORDS.get(kind, self._words)
+        self._answered = self._answered or kind == "passed"
         minutes = round(event["t"] / 60)
         words = f"{self._words} ขั้นที่ {self._steps} ผ่านไป {minutes} นาที"
+        words += f" {self.ANSWERED}" if self._answered else ""
         changed = self._words != self._told[0]
         if changed or (kind == "reply" and time.monotonic() - self._told[1] > self.EVERY):
             self._told = self._words, time.monotonic()
@@ -294,24 +336,23 @@ class Board:
 
     @contextmanager
     def waiting(self) -> Iterator[None]:
-        """หยุดงานข้างในด้วย Enough เมื่อทีมอื่นเสร็จพอแล้ว ต้องเรียกจาก thread หลัก
+        """หยุดงานข้างในด้วย Enough เมื่อมีคำตอบพอแล้ว ต้องเรียกจาก thread หลัก
 
         ดูจากอีก thread เพราะโมเดลบน CPU ตอบครั้งหนึ่งได้นานหลายนาที ระหว่างนั้นไม่มีเหตุการณ์อะไรเลย
         """
-        done = 0
         left = threading.Event()
 
         def stop(*_: object) -> None:
-            raise Enough(f"อีก {done} ทีมเสร็จแล้ว ไม่ต้องรอทีมนี้")
+            raise Enough("มีคำตอบพอแล้ว ไม่ต้องรอทีมนี้")
 
         def look() -> None:
-            nonlocal done
             while not left.wait(self.LOOK):
                 try:
-                    done = self._finished(self._read())
+                    answered, checked = self._others(self._read())
                 except GitHubError:
                     continue
-                if done >= self._enough and not self._over:
+                enough = answered + self._answered >= self._enough and checked >= self._checked
+                if enough and not self._over:
                     self._over = True
                     _wake()
                     return
@@ -330,10 +371,12 @@ class Board:
     def _read(self) -> str:
         return _gh("api", self._place, "--jq", ".body")
 
-    def _finished(self, body: str) -> int:
-        """ทีมอื่นเสร็จไปกี่ทีมแล้ว"""
-        finished = re.findall(rf"^\| (\d+) \| {self.FINISHED}", body, re.MULTILINE)
-        return sum(team != str(self._team) for team in finished)
+    def _others(self, body: str) -> tuple[int, int]:
+        """ทีมอื่นมีคำตอบแล้วกี่ทีม และในนั้นตรวจเสร็จแล้วกี่ทีม"""
+        rows = re.findall(r"^\| (\d+) \| (.*) \|$", body, re.MULTILINE)
+        others = [words for team, words in rows if team != str(self._team)]
+        done = [words for words in others if words.startswith(self.FINISHED)]
+        return sum(words in done or self.ANSWERED in words for words in others), len(done)
 
     def tell(self, words: str, certain: bool = False) -> None:
         """ทุกทีมแก้ข้อความเดียวกัน จึงทับกันได้ถ้าแก้พร้อมกัน เรื่องสำคัญต้องอ่านซ้ำว่ายังอยู่"""

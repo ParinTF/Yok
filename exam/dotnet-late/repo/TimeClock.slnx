@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="TimeClock/TimeClock.csproj" />
+  <Project Path="TimeClock.Tests/TimeClock.Tests.csproj" />
+</Solution>

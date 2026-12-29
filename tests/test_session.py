@@ -81,7 +81,7 @@ def test_failing_suite_goes_straight_to_fixing(image, shop, tmp_path):
 def test_says_when_the_old_tests_cannot_be_trusted(image, shop, tmp_path):
     tester = [
         demo.SCRIPT["tester"][1],
-        "TEST: python -m unittest tests.test_ten_pieces -q\nSUITE: false\nTASK_DONE",
+        *["TEST: python -m unittest tests.test_ten_pieces -q\nSUITE: false\nTASK_DONE"] * 2,
     ]
     scripts = {"tester": tester, "fixer-1": [FIXED, "TASK_DONE"]}
     job = BugJob(repo=shop, bug=demo.BUG, out=tmp_path / "runs")
@@ -110,7 +110,10 @@ def play(shop, out, *testers, fixer):
     turns, asked, events = iter(testers), [], []
 
     def model_for(actor):
-        return Scripted(next(turns) if actor == "tester" else fixer)
+        if actor != "tester":
+            return Scripted(fixer)
+        replies = next(turns)
+        return Scripted([*replies, replies[-1]])  # ถูกถามต่อว่ายังขาดอะไร ก็ยืนยันอันเดิม
 
     def approve(proof):
         asked.append(proof)
@@ -139,11 +142,12 @@ def test_a_wrong_test_goes_back_to_its_writer(image, shop, tmp_path):
 def test_a_right_test_stays_and_the_argument_is_shown(image, shop, tmp_path):
     first = [TEST.format(more=""), READY]
     insist = "ทำครบแล้ว\nDISPUTE: ลดเมื่อเกิน 10 ชิ้นถูกแล้ว\nTASK_DONE"
+    confirmed = "ลด 10% เมื่อครบ 10 ชิ้น\nTASK_DONE"  # ไม่ได้บอกคำสั่งซ้ำ แปลว่าใช้คำสั่งเดิม
     result, asked, events = play(
-        shop, tmp_path / "runs", first, [READY], [READY], fixer=[insist] * 5
+        shop, tmp_path / "runs", first, [confirmed], [READY], fixer=[insist] * 5
     )
     told = [event["output"] for event in events if event["event"] == "verify" and event["claimed"]]
-    assert "says that the test is right. ลด 10% เมื่อครบ 10 ชิ้น" in told[2]
+    assert "says that the test is right. ลด 10% เมื่อครบ 10 ชิ้น" in told[3]
     assert not result.winner and len(asked) == 1
     assert sum(event["event"] == "appeal" for event in events) == 2  # ไม่ถามซ้ำไปเรื่อยๆ
     report = (result.folder / "report.md").read_text(encoding="utf-8")
@@ -159,7 +163,7 @@ def test_a_test_with_two_mistakes_needs_one_objection(image, shop, tmp_path):
     assert result.winner.steps == 2 and "270" not in result.patch.decode()
     assert len(asked) == 2 and sum(event["event"] == "appeal" for event in events) == 1
     back = [e["output"] for e in events if e["event"] == "verify" and e["actor"] == "tester"]
-    assert "for another reason" in back[1] and "300" in back[1]
+    assert "for another reason" in back[2] and "300" in back[2]
 
 
 def test_a_wrong_command_is_corrected_too(image, shop, tmp_path):

@@ -76,13 +76,19 @@ def find(
 
     found: list[Promise] = []
     for path in sorted(paths, key=far):
-        if pattern := LANGUAGES.get(PurePosixPath(path).suffix.lower()):
-            text = read(path)
-            if not GENERATED.search(text[:1000]):
-                found += _comments(path, text, pattern)
+        found += every([path], read)
         if len(found) > MOST:
             return found[:MOST] if changed else []
     return sorted(found, key=lambda promise: (promise.path, promise.line))
+
+
+def every(paths: Iterable[str], read: Callable[[str], str]) -> Iterator[Promise]:
+    """ทุกข้อในไฟล์พวกนี้ ไม่จำกัดจำนวน"""
+    for path in paths:
+        if pattern := LANGUAGES.get(PurePosixPath(path).suffix.lower()):
+            text = read(path)
+            if not GENERATED.search(text[:1000]):
+                yield from _comments(path, text, pattern)
 
 
 def listed(promises: Sequence[Promise]) -> str:

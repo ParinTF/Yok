@@ -876,8 +876,8 @@
           mine.events.push(event);
           if (event.event === "caught") mine.marks.push({ t: event.t, good: false });
           if (event.event === "verify" && !critic && !unreadable(event)) {
-            const caught = mine.events[mine.events.length - 2]?.event === "caught";
-            if (!caught) mine.marks.push({ t: event.t, good: event.ok });
+            const asked = ["caught", "look_back"].includes(mine.events[mine.events.length - 2]?.event);
+            if (!asked) mine.marks.push({ t: event.t, good: event.ok });
           }
           if (event.event === "end") mine.end = event;
         }
@@ -914,6 +914,10 @@
           return { text: event.actor === "planner" ? "วางแผนแล้ว" : "เทสต์พร้อมแล้ว", tone: "" };
         if (state.finish || state.error) return { text: `${chosen}หมดเวลาก่อน`, tone: "bad" };
         if (event.event === "caught") return { text: "โดนจับผิด กำลังแก้", tone: "bad", kind: "think" };
+        if (event.event === "look_back") {
+          const text = isTester(event) ? "กำลังหาว่าเทสต์ยังขาดอะไร" : "กำลังดูที่อื่นที่เขียนแบบเดียวกัน";
+          return { text, tone: "", kind: "think" };
+        }
         if (event.event === "proof") return { text: "รอคนยืนยันเทสต์", tone: "", kind: "check" };
         if (teams().length && isTester(event)) return { text: "กำลังเขียนเทสต์", tone: "", kind: "think" };
         if (event.event === "passed" || event.actor.startsWith("critic")) {
@@ -1183,8 +1187,7 @@
           const own = Boolean(test.team);
           const shown = test.patch && fold(`test/${index}`, own ? "ดูเทสต์" : "ดูที่แก้", diff(test.patch, own));
           const reason = state.void?.tests[index];
-          const why = own ? "ไม่มีใครผ่าน และคนแก้ในทีมนี้บอกว่าเทสต์ผิด: " : "";
-          const ignored = reason && el("p", { className: "why" }, `ไม่นับ เพราะ${why}`, rich(reason));
+          const ignored = reason && el("p", { className: "why" }, "ไม่นับ เพราะ", rich(reason));
           const look = reason ? "ignored" : passed?.every((ok) => ok) ? "agreed" : "";
           const row = el("tr", { className: look }, cells);
           row.append(el("td", {}, el("div", { className: "note" }, whose, rich(test.note)), ignored, shown));
@@ -1405,6 +1408,18 @@
             return line("good", `${words().passed} ส่งต่อให้ตัวจับผิด`);
           case "caught":
             return line("bad", `โดนจับผิด: ${event.note}`);
+          case "look_back":
+            return line(
+              "",
+              isTester(event)
+                ? "ถามต่อว่าเทสต์ยังขาดเรื่องไหนที่คอมเมนต์ในโค้ดบอกไว้"
+                : "ถามกลับว่าที่อื่นที่เขียนแบบเดียวกันต้องแก้ด้วยไหม",
+              fold(
+                key,
+                `${event.places.length} ${isTester(event) ? "ข้อ" : "ที่"}`,
+                el("pre", {}, event.places.join("\n")),
+              ),
+            );
           case "appeal":
             return line("", `บอกว่าเทสต์ผิด: ${event.answer}`);
           case "appealed":
@@ -1431,7 +1446,7 @@
           case "verify":
             if (event.ok)
               return critic || state.start.critic || isTester(event) ? null : line("good", words().passed);
-            if (before?.event === "caught" || before?.event === "answer") return null;
+            if (["caught", "look_back", "answer"].includes(before?.event)) return null;
             if (event.output.startsWith("Both versions give the same"))
               return line("critic", "สองรุ่นตอบเหมือนกันหมด ต้องลองอย่างอื่น");
             if (unreadable(event)) return line("", "ตอบมาไม่ใช่ภาษาไทยล้วน เลยขอให้เขียนใหม่");

@@ -7,10 +7,10 @@ import shlex
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
-from . import promises, prompts
+from . import promises, prompts, twins
 from .agents import (
     DIFF_LIMIT,
     STRANGE,
@@ -21,6 +21,7 @@ from .agents import (
     ModelFor,
     Proof,
     Repair,
+    carried,
     field,
     fields,
     prose,
@@ -29,7 +30,7 @@ from .agents import (
     work,
 )
 from .lab import Lab
-from .loop import Check, Model
+from .loop import Check, Model, Share
 from .prepare import prepare
 from .report import CAREFUL
 from .sandbox import Sandbox, SandboxError, snapshot
@@ -109,7 +110,9 @@ def run(job: BugJob, model_for: ModelFor, approve: Approve, listen: Listen) -> R
                 goal = BugGoal(lab, bug, job.protect, [job.test], baseline.output)
                 return compete(job, goal, run_, model_for)
 
-            write = partial(write_test, run_.bench, lab, bug, new=job.new, approve=approve)
+            write = partial(
+                write_test, run_.bench, lab, bug, new=job.new, approve=approve, turn=job.number
+            )
             written = write(model_for("tester"), job.test)
             if not written:
                 missing = "บอกว่างานนี้เสร็จเมื่อไหร่" if job.new else "จับบั๊กนี้"
@@ -280,16 +283,11 @@ class BugGoal(Goal):
         system = prompts.fixer(self._new, number, self._commands, protected, reviewed, self.lab)
         lead = "succeeds once it is done" if self._new else "fails right now because of it"
         task = f"{self._bug}\n\nThis command {lead}:\n\n{self._failing}"
-        if said := self._promises():
+        test = self.proof.patch if self.proof else b""
+        if said := _promises(self.lab, _about(self.lab, test, self._bug)):
             rule = prompts.KEPT_BY_NEW if self._new else prompts.KEPT_BY_FIX
             task += prompts.KEPT.format(rule=rule, listed=promises.listed(said))
         return system, task
-
-    def _promises(self, changed: Sequence[str] = ()) -> list[promises.Promise]:
-        """สิ่งที่คอมเมนต์ในโค้ดเดิมบอกไว้ ไม่นับที่คนแก้เขียนเพิ่มเอง"""
-        files = self.lab.files
-        code = [name for name in files.names if not TEST_FILE.search(name)]
-        return promises.find(code, files.read, changed)
 
     def check(self, patch: bytes, found: Sequence[Proof], settled: Sequence[Proof]) -> Finding:
         with self._lock:  # ถ้าคนเขียนเทสต์กำลังดูเทสต์ใหม่อยู่ รอใช้อันที่เขาเลือก
@@ -307,6 +305,21 @@ class BugGoal(Goal):
             return Finding(False, f"The reviewer's test still fails:\n{output}", tuple(failed))
         return Finding(True, verdict.output)
 
+    def look_back(self, patch: bytes, box: Sandbox) -> tuple[str, list[str]]:
+        """ค้นที่อื่นที่เขียนแบบเดียวกับที่แก้ไปให้ โมเดลตัวเล็กแก้ที่ที่คนแจ้งแล้วมักหยุดแค่นั้น"""
+        changed = [name for name in touched(patch) if promises.is_code(name)]
+        after = {name: box.read(name).decode(errors="replace") for name in changed}
+        names = {*self.lab.files.names, *after} - {*box.changed((".",), "--diff-filter=D")}
+        code = [name for name in names if promises.is_code(name) and not TEST_FILE.search(name)]
+
+        def read(name: str) -> str:
+            return after[name] if name in after else self.lab.files.read(name)
+
+        diff = patch.decode(errors="replace")
+        same = twins.similar(code, read, diff)
+        unused = twins.unused(code, read, diff) if self._new else []
+        return prompts.look_back(same, unused), [*map(str, same), *map(str, unused)]
+
     def review(self, turn: int, tag: str, patch: bytes, known: Sequence[Proof]) -> tuple[str, str]:
         diff = patch.decode(errors="replace")[:DIFF_LIMIT]
         passing = "\n".join(f"    {command}" for command in self._commands)
@@ -318,7 +331,7 @@ class BugGoal(Goal):
         if self.proof and self.proof.edits:
             edits = self.proof.edits.decode(errors="replace")[:DIFF_LIMIT]
             task += prompts.CORRECTED.format(request=asked, made=made, edits=edits)
-        if said := self._promises(touched(patch)):
+        if said := _promises(self.lab, touched(patch)):
             numbers = promises.share(said, turn)
             task += prompts.PROMISED.format(listed=promises.listed(said), numbers=numbers)
             task += prompts.CHANGED if self._new else ""
@@ -387,12 +400,18 @@ def write_test(
     approve: Approve,
     earlier: tuple[Proof, str, bytes] | None = None,
     new: bool = False,
+    turn: int = 1,
 ) -> tuple[Proof, str] | None:
     """ให้ AI เขียนเทสต์ที่ล้มจนกว่างานจะเสร็จ คืนเทสต์กับคำสั่งรันเทสต์ทั้งหมด หรือ None ถ้าทำไม่ได้
 
     earlier คือเทสต์ที่เคยเขียนไว้ เหตุผลที่คนแก้บอกว่ามันผิด และงานของคนแก้ ให้ดูใหม่ว่าต้องแก้ไหม
+    turn คือเลขของทีม แต่ละทีมจะได้ไล่ดูคอมเมนต์จากคนละข้อ
     """
     accepted: tuple[Proof, str] | None = None
+    kept: tuple[Proof, str] | None = None  # ใช้ได้แล้ว แต่ยังถามอยู่ว่าปล่อยอะไรหลุดไปบ้าง
+    asked = earlier is not None
+    before = ""  # ข้อความปิดงานล่าสุดที่เทสต์ใช้ได้
+    share = Share(bench.meter)
     tried: list[Proof] = []
     doubted: set[bytes] = set()
     task = bug
@@ -402,14 +421,27 @@ def write_test(
             old, reason, built = earlier
             for test in filter(None, (old.patch, old.edits)):
                 box.apply(test)
+            before = f"TEST: {old.command}"
             files = ", ".join(old.files)
             request = "request" if new else "bug report"
             task = prompts.SECOND_LOOK.format(
                 bug=bug, files=files, command=old.command, reason=reason, request=request
             )
 
+        def settle(proof: Proof, whole: str) -> Check:
+            nonlocal accepted, kept
+            kept = None
+            bench.record("tester", "proof", show(proof) | {"suite": whole})
+            wish = approve(proof)
+            bench.record("tester", "answer", {"wish": wish or "", "asked": wish is not None})
+            if wish:
+                return Check(False, f"The person who reported the bug wants a change: {wish}")
+            accepted = proof, whole
+            return Check(True, proof.output, proof.patch)
+
         def verify(text: str) -> Check:
-            nonlocal accepted
+            nonlocal accepted, asked, before, kept
+            text = carried(text, before)
             whole = suite or field("SUITE", text)
             whole = "" if whole.lower() == "none" else whole
             proof = _check_proof(lab, box, text, doubted, new=new, suite=whole)
@@ -425,16 +457,37 @@ def write_test(
                 trial = lab.check(commands, proof.patch, proof.edits, built)
                 if not trial.ok:
                     return Check(False, prompts.STILL_FAILS.format(output=trial.output))
-            bench.record("tester", "proof", show(proof) | {"suite": whole})
-            wish = approve(proof)
-            bench.record("tester", "answer", {"wish": wish or "", "asked": wish is not None})
-            if wish:
-                return Check(False, f"The person who reported the bug wants a change: {wish}")
-            accepted = proof, whole
-            return Check(True, proof.output, proof.patch)
+            if not asked:
+                asked, before = True, text
+                if said := _promises(lab, _about(lab, proof.patch, bug)):
+                    kept = proof, whole
+                    share.allow(bench.review_tokens)  # เรื่องยากอาจไล่หาไม่จบ ทั้งที่มีของใช้ได้แล้ว
+                    told = promises.listed(said), promises.share(said, turn)
+                    bench.record("tester", "look_back", {"places": [*map(str, said)]})
+                    return Check(False, prompts.look_closer(new, *told), proof.patch)
+            return settle(proof, whole)
 
-        work(bench, "tester", model, task, prompts.tester(new, lab), box, verify, bench.max_steps)
+        system, table = prompts.tester(new, lab), replace(bench, meter=share)
+        work(table, "tester", model, task, system, box, verify, bench.max_steps)
+        if kept:  # หมดรอบก่อนจะตอบเรื่องที่ถาม เทสต์แรกก็ใช้ได้อยู่แล้ว
+            settle(*kept)
     return accepted
+
+
+def _code(lab: Lab) -> list[str]:
+    """ไฟล์ใน repo ที่ไม่ใช่เทสต์"""
+    return [name for name in lab.files.names if not TEST_FILE.search(name)]
+
+
+def _promises(lab: Lab, about: Sequence[str]) -> list[promises.Promise]:
+    """สิ่งที่คอมเมนต์ในโค้ดเดิมบอกไว้ ถ้ามีเยอะเอาที่อยู่ใกล้ไฟล์ใน about"""
+    return promises.find(_code(lab), lab.files.read, about)
+
+
+def _about(lab: Lab, test: bytes, bug: str) -> list[str]:
+    """ไฟล์ที่งานนี้น่าจะเกี่ยว ดูจากที่เทสต์เรียกใช้ และชื่อไฟล์ที่คนขอบอกไว้"""
+    homes = twins.homes(_code(lab), lab.files.read, test.decode(errors="replace"))
+    return list(dict.fromkeys([*homes, *filter(promises.is_code, A_FILE.findall(bug))]))
 
 
 def _check_proof(
