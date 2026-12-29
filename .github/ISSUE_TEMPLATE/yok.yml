@@ -1,5 +1,5 @@
 name: สั่ง AI
-description: แจ้งบั๊กหรือขอของใหม่ แล้วรอคำตอบใน issue นี้
+description: แจ้งบั๊ก ขอของใหม่ หรือให้ย้ายเว็บ .NET แล้วรอคำตอบใน issue นี้
 title: "yok: "
 body:
   - type: dropdown
@@ -9,6 +9,7 @@ body:
       options:
         - แก้ของที่พัง
         - เพิ่มของใหม่
+        - ย้ายเว็บเป็น .NET 10
       default: 0
     validations:
       required: true
@@ -24,7 +25,17 @@ body:
     id: bug
     attributes:
       label: เล่าให้ฟัง
-      description: ถ้าพัง ทำอะไร ได้อะไร และควรได้อะไร ถ้าอยากได้ของใหม่ ใช้ยังไงและต้องได้ผลยังไง ใส่ตัวเลขจริงถ้ามี
+      description: >-
+        ถ้าพัง ทำอะไร ได้อะไร และควรได้อะไร ถ้าอยากได้ของใหม่ ใช้ยังไงและต้องได้ผลยังไง ใส่ตัวเลขจริงถ้ามี
+        ถ้าย้ายเว็บ แค่บอกว่าย้ายก็พอ ถ้ามีหน้าที่ไม่มีลิงก์ไปถึง เช่น /api/orders/1 ใส่มาบรรทัดละหน้า จะได้เทียบให้ด้วย
       placeholder: เช่น ซื้อครบ 10 ชิ้นแล้วไม่ได้ส่วนลด 10%
     validations:
       required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: ถ้าย้ายเว็บที่ใช้ SQL Server
+      options:
+        - label: >-
+            ยอมรับ[เงื่อนไขของ SQL Server รุ่น Developer](https://go.microsoft.com/fwlink/?LinkId=746388)
+            เพราะต้องเปิดมันมาเทียบข้อมูลที่เว็บบันทึก

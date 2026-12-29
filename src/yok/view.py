@@ -122,6 +122,16 @@ class View:
     def _on_passed(self, event: dict[str, Any]) -> None:
         self._say(event["actor"], "ผ่านการตรวจในสำเนาสะอาด ส่งต่อให้ตัวจับผิด", ("ผ่าน", "green"))
 
+    def _on_look_back(self, event: dict[str, Any]) -> None:
+        count, again = len(event["places"]), ("ดูอีกครั้ง", "yellow")
+        self._thoughts[event["actor"]] = ""
+        if event["actor"].startswith("tester"):
+            self._say(event["actor"], f"ถามต่อว่ายังขาดเรื่องไหนใน {count} ข้อที่คอมเมนต์บอกไว้", again)
+            return
+        self._say(event["actor"], f"ถามกลับว่าที่อื่นต้องแก้ด้วยไหม {count} ที่", again)
+        for place in event["places"]:
+            self.console.print(Text(f"    {place}", "dim"), soft_wrap=True)
+
     def _on_caught(self, event: dict[str, Any]) -> None:
         self._say(event["actor"], event["note"], ("โดนจับผิด", "bold red"))
         self._thoughts[event["actor"]] = ""

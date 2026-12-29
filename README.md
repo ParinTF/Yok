@@ -127,11 +127,13 @@ yok opens SQL Server Developer in a container, points the connection strings in 
 
 ## Give it a job from your phone
 
-[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub, and stops waiting once four are done. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
+[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub. Nobody waits for the slowest: it is enough when four have an answer and two of those are reviewed. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
 
 If it is not what you meant, or you want more, reply in the issue. yok goes on from there and updates the same pull request. What you write while the teams are still at work is taken up when they are done.
 
-It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes about 40 minutes for a bug, sometimes an hour, and about an hour for something new. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
+The form can also move a .NET site to .NET 10. Say which folder the site is in, and list pages that no link leads to, one per line. Two teams then do the [upgrade](#upgrade-a-site), and the first one whose pages all answer as before wins. A small site takes about an hour. If the site uses SQL Server, tick the box that accepts Microsoft's terms. If that folder has one `.sql` or `.bak` file, the database starts from it.
+
+It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes 30 to 60 minutes, sometimes longer. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
 
 For your own repository, add this as `.github/workflows/yok.yml` and create a label named `yok`. An issue that also has GitHub's label `enhancement` asks for something new, any other reports a bug:
 
@@ -156,31 +158,31 @@ The same works from your own machine with [gh](https://cli.github.com) logged in
 
 ## How good is it?
 
-The folder [`exam`](exam) has 40 tasks with known answers: 28 bugs in Python, C#, TypeScript and Go, seven things to add, three rules to change although old tests still check them, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. In most of the bugs the same mistake also sits somewhere that the report does not mention, and only the code or its comments give it away.
+The folder [`exam`](exam) has 52 tasks with known answers: 33 bugs in Python, C#, TypeScript and Go, twelve things to add, five rules to change although old tests still check them, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. In most of the bugs the same mistake also sits somewhere that the report does not mention, and only the code or its comments give it away.
 
-The open model from above did them on GitHub's free machines, the way the form does it: five teams, judged when four are done.
+The open model from above did them on GitHub's free machines, the way the form does it: five teams, judged when four have an answer and two of those are reviewed. For the exam all of them ran to the end, but nothing after that moment counts.
 
 | | Right | yok was sure | Of those, right | Minutes on average |
 |---|---|---|---|---|
-| 28 bugs | 25 | 21 | 20 | 34 |
-| 7 things to add | 4 | 3 | 2 | 48 |
-| 3 rules to change | 3 | 0 | – | 59 |
+| 33 bugs | 31 | 26 | 25 | 37 |
+| 12 things to add | 10 | 11 | 9 | 42 |
+| 5 rules to change | 5 | 3 | 3 | 35 |
 
-Opening the machines and judging adds about five minutes. The workflow always downloads the same version of the model, because files can change behind their name. A single team was right 81% of the time, and cannot tell when it is not. One agent with a reviewer did both upgrades twice. All four came out right, in 42 to 80 minutes.
+Opening the machines and judging adds about five minutes. The workflow always downloads the same version of the model, because files can change behind their name. One agent with a reviewer did both upgrades twice. All four came out right, in 42 to 80 minutes.
 
-The version before this one was a single agent with a reviewer, and an older model, Qwen3.6 35B:
+Twelve of the tasks were kept aside while yok was improved, and each was run once. They are the fairest test, because the others showed what to improve:
 
-| | Before | Now |
-|---|---|---|
-| 15 bugs that it was measured with then | 21 of 29 runs | 14 of 15 |
-| Nine bugs that it had never seen | 4 of 9 | 9 of 9 |
-| Minutes on average | 78 | 34 |
+| | Right | yok was sure | Of those, right | Minutes on average |
+|---|---|---|---|---|
+| 12 new tasks | 12 | 11 | 11 | 37 |
+| 38 older tasks | 34 | 29 | 26 | 39 |
+| The same 38, version before | 32 | 24 | 22 | 39 |
 
-These numbers are a little too good. The instructions for the agents were improved while watching most of these tasks, and how the judge chooses was settled on all of them. Eight tasks were new to the agents the first time they were measured. All eight came out right then, and yok was sure of six.
+The older ones were run many times while yok was changed, and the table shows the last round. Two or three tasks come out differently from one round to the next, so a difference of that size is luck.
 
-All of them were run several times while yok was changed, and the table shows the last round. Earlier rounds had 22 to 25 of the bugs right, three to six of the things to add, and two of the rules to change. One answer key was corrected on the way: it refused a CSV file with quotes around every value, which is valid.
+Three of the four wrong answers are ones that yok was sure of. In one task every team read "at most this many in any window of time" as a window that starts over. They are all the same model, so they can all make the same mistake. In the other two some teams had it right, but nobody's test showed where the answers differ. One takes the day from the time zone of whoever asks instead of the shop's, and one is a satang off on some amounts, because it rounds a discount before it subtracts it.
 
-When yok was sure and wrong, no test of any team had caught what was wrong. So read what was changed before you use it, above all with a small model.
+The repositories in the exam are small, a few files each, and were written for it, so nothing here says how yok does on a big one. Read what was changed before you use it, above all with a small model.
 
 To measure another model, run `uv run yok exam --teams 3` with the options for that model, or start the `exam` workflow in the Actions tab. Claude has not been measured yet, because that needs an API key.
 
@@ -217,9 +219,11 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 **Several teams, because one cannot see what it missed.** A model that overlooks something overlooks it twice, in the test and in the code, so its own test passes. Another team that works apart often catches it.
 
-**Agreement counts, not just passed tests.** The judge runs every test on every answer. Answers that pass exactly the same tests form a group, and the group with the most answers times passed tests wins, as in [CodeT](https://arxiv.org/abs/2207.10397). Otherwise a team that misunderstood the request could win with a test that only its own answer passes. Within the group the judge takes the answer that touches the most existing files, because a mistake that only one team noticed in another file is usually real. If there are several, it prefers one that its own team finished checking. It says "sure" only when that answer passes the tests of at least two teams without exception, its own team had finished checking it, and no other answer in the group changed a file that it left alone.
+**Agreement counts, not just passed tests.** The judge runs every test on every answer. Answers that pass exactly the same tests form a group, and the group with the most answers times passed tests wins, as in [CodeT](https://arxiv.org/abs/2207.10397). Otherwise a team that misunderstood the request could win with a test that only its own answer passes. Within the group the judge takes the answer that touches the most existing files, because a mistake that only one team noticed in another file is usually real. If there are several, it prefers one that its own team finished checking. It says "sure" only when that answer passes every test that counts, from at least two teams, when it or an answer like it has been reviewed to the end, and when no other answer in the group changed a file that it left alone.
 
-**Every team keeps its reviewer.** In an earlier run of the tasks above, about 10% of the answers that three teams were sure of were wrong. Without the tests that the reviewers wrote it would have been 14%, and more teams would not have helped. With them, five teams got it down to 7%.
+**Two questions before anybody reviews.** A small model stops at the first thing that works, but it often knows better when asked. So the test writer is asked once which sentences in the comments its test does not check, before anything is fixed. After that question its tests caught 45 of 98 wrong answers instead of 20. The fixer is asked once about lines that do the same thing as the ones it changed and were left alone. Finding them is ordinary code, in [`twins.py`](src/yok/twins.py), and takes no time. Of 19 wrong answers 13 came back right, and one of 55 right ones came back wrong.
+
+**Two reviews are enough.** A review takes a team as long as everything before it, and since the two questions above it rarely changes which answer wins. Judged again from stored answers, 38 tasks came out equally well after two reviews as after four, about ten minutes sooner.
 
 **The plan settles names and nothing else.** Before the teams build something new they agree on names and types, so that they can run each other's tests. The planner used to write more than that. Once it said how to sort, and was wrong. All five teams followed it, and yok was sure. Now every team has to read everything else in the request for itself.
 
@@ -227,11 +231,11 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 **The reviewer can be wrong.** A fixer may argue that something should stay different. That does not block the work, but it is listed in the report for a person to settle. A page that crashes cannot be argued away.
 
-**So can the test.** Small models sometimes write a test that asks for the wrong thing, and a fixer that has to pass it then breaks correct code. If a fixer objects, the test writer looks again and can try the corrected test on the fixer's work. The test still has to fail on the old code, and the report says that it was changed and why. Between teams, a test that no answer passes and that its own team called wrong does not count, but the report lists it.
+**So can the test.** Small models sometimes write a test that asks for the wrong thing, and a fixer that has to pass it then breaks correct code. If a fixer objects, the test writer looks again and can try the corrected test on the fixer's work. The test still has to fail on the old code, and the report says that it was changed and why. Between teams, a test that no answer passes, not even the one of the team that wrote it, does not count, but the report lists it.
 
 **Every reviewer's case is used on every fixer.** Before choosing a winner, the judge runs all the cases found in the race against all the results. The smallest patch in the upgrade demo loses this way.
 
-**One tool.** Models can run bash and nothing else. A server that offers tool calling gets it as a tool, and any other gets it as a block in plain text, so small models that you host yourself work too.
+**One tool.** Models can run bash and nothing else. A server that offers tool calling gets it as a tool, and any other gets it as a block in plain text, so small models that you host yourself work too. Some use the tool in every reply, even to say that they are done, and then keep saying it. So that counts even when a command comes with it.
 
 **Limits on damage.** Containers have no network, no extra privileges, and limits on memory, processes and time. During an upgrade they can reach NuGet and the package sources the repository already names, through a gate that refuses everything else. Text from GitHub issues can come from anyone, so those jobs may not touch `.github/`, where a new workflow would run as soon as it was pushed.
 
@@ -256,7 +260,7 @@ As in the demos, the agents' replies in that run were written in advance. It sho
 ## Tests
 
 ```
-uv run pytest
+uv run pytest -n 4
 ```
 
 Tests that need containers are skipped when Docker is not running. Set `YOK_ONLINE=1` to include the ones that download packages and open SQL Server, which means you accept its terms.

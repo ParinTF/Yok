@@ -77,6 +77,24 @@ def test_a_big_repository_gives_what_is_close_to_the_change():
     assert len(found) == promises.MOST
 
 
+def test_in_a_big_repository_the_test_shows_which_comments_matter(tmp_path):
+    for number in range(30):
+        text = f"# ฟังก์ชันที่ {number} ไม่แก้ของที่ส่งเข้ามา\ndef work_{number}(items): ...\n"
+        (tmp_path / f"part_{number}").mkdir()
+        (tmp_path / f"part_{number}" / "code.py").write_text(text, encoding="utf-8")
+    test = b"--- /dev/null\n+++ b/test_new.py\n@@ -0,0 +1 @@\n+work_17([])\n"
+    lab = Lab(snapshot(tmp_path), "none")
+    for bug, patch, named in (
+        ("พัง", test, "part_17/code.py:1 ฟังก์ชันที่ 17"),
+        ("part_9/code.py พัง", b"", "part_9/code.py:1 ฟังก์ชันที่ 9"),
+    ):
+        proof = Proof("pytest", "1 failed", "พัง", patch, ("test_new.py",))
+        _, given = BugGoal(lab, bug, (), ["pytest"], "1 failed", proof).assignment(1, True)
+        assert f"1. {named}" in given or f"\n{named}" in given or named in given
+    _, given = BugGoal(lab, "พัง", (), ["pytest"], "1 failed").assignment(1, True)
+    assert "code.py:1" not in given  # ไม่รู้ว่าเรื่องนี้อยู่ตรงไหน บอกมั่วไปก็เสียเวลาอ่าน
+
+
 def test_every_team_starts_somewhere_else():
     found = [promises.Promise("a.py", line, "ก" * line) for line in (20, 40, 30)]
     assert [promises.share(found, turn) for turn in (1, 2, 3, 4)] == ["2", "3", "1", "2"]

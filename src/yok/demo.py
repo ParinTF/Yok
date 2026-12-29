@@ -61,6 +61,12 @@ python -m unittest tests.test_ten_pieces -q
 TEST: python -m unittest tests.test_ten_pieces -q
 SUITE: python -m unittest -q
 TASK_DONE""",
+        """\
+เทสต์นี้เช็กว่าซื้อ 10 ชิ้น ชิ้นละ 100 บาท ต้องจ่าย 900 บาท ส่วนราคารวม VAT คิดต่อจากยอดนี้ จึงผิดที่เดียวกัน
+
+TEST: python -m unittest tests.test_ten_pieces -q
+SUITE: python -m unittest -q
+TASK_DONE""",
     ],
     "fixer-1": [
         """\

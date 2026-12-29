@@ -41,6 +41,9 @@ TOO_LATE = "ครบเพดานก่อนจะได้แก้เร�
 
 ModelFor = Callable[[str], Model]
 
+# บรรทัดที่โปรแกรมอ่าน ไม่มี WHY เพราะอันนั้นเขียนให้คน
+FOR_US = re.compile(rf"{LEAD}(?:TEST|SUITE|DISPUTE|TRY|NAME)[*`]*:.*$", re.MULTILINE)
+
 UNREADABLE = "The person who asked reads Thai and"  # หน้าเว็บดูจากคำนี้ว่าไม่ใช่เพราะงานผิด
 THAI = re.compile(r"[\u0e00-\u0e7f]")
 STRANGE = re.compile(
@@ -152,6 +155,10 @@ class Goal(ABC):
     def object(self, case: Proof, found: Sequence[Proof], box: Sandbox) -> str:
         """บอกคนแก้ว่าตัวจับผิดเจออะไร box คือเครื่องของคนแก้ จะวางอะไรไว้ให้ลองเองก็ได้"""
 
+    def look_back(self, patch: bytes, box: Sandbox) -> tuple[str, list[str]]:
+        """สิ่งที่ควรดูอีกครั้งก่อนส่งงาน กับรายการที่บอกคนได้ ว่างคือไม่มีอะไรต้องดู"""
+        return "", []
+
     def appeal(self, actor: str, reason: str, patch: bytes, box: Sandbox) -> str:
         """คนแก้บอกว่าเกณฑ์ตรวจผิดเอง คืนคำตอบที่จะบอกมัน ว่างคือไม่มีใครดูให้ใหม่ได้"""
         return ""
@@ -192,6 +199,13 @@ def fields(name: str, text: str, whole: bool = False) -> list[str]:
     return values
 
 
+def carried(text: str, before: str) -> str:
+    """ขอให้ส่งข้อความปิดงานใหม่ บางตัวเขียนมาแค่ส่วนที่คนอ่าน บรรทัดสำหรับโปรแกรมจึงเอาจากอันก่อน"""
+    if not text or FOR_US.search(text):
+        return text
+    return "\n".join([text, *(match[0] for match in FOR_US.finditer(before))])
+
+
 def prose(text: str) -> str:
     """ข้อความของโมเดลที่ตัดบรรทัดสำหรับโปรแกรมออกแล้ว"""
     text = re.sub(rf"{LEAD}(?:{'|'.join(FIELDS)})[*`]*:.*$", "", text, flags=re.MULTILINE)
@@ -208,6 +222,7 @@ def fix(
     disputes: list[Dispute] = []
     shown: set[str] = set()
     rounds = 0
+    looked = False
     reviewed = True
     objection = ""
 
@@ -230,7 +245,7 @@ def fix(
             return [name for name in box.changed() if goal.guards(name)]
 
         def verify(text: str) -> Check:
-            nonlocal rounds, reviewed, objection
+            nonlocal rounds, looked, reviewed, objection
             guarded = dropped()
             patch = box.diff(exclude=[*guarded, *given()])
             ignored = tuple(name for name in guarded if name not in given())
@@ -263,6 +278,13 @@ def fix(
             if finding.failed:
                 leave(finding.failed, answer)
                 found[:] = [case for case in found if case not in finding.failed]
+
+            if text and not looked:
+                looked = True
+                told, places = goal.look_back(patch, box)
+                if told:
+                    bench.record(actor, "look_back", {"places": places})
+                    return Check(False, f"{told}\n\n{WHOLE_STORY}", patch, ignored)
 
             if rounds < critic_rounds and not bench.meter.empty:
                 rounds += 1
@@ -390,15 +412,17 @@ def _look(box: Sandbox, about: Sequence[str]) -> str:
 def _readable(verify: Callable[[str], Check]) -> Callable[[str], Check]:
     """โมเดลตัวเล็กเผลอตอบเป็นอังกฤษหรือมีคำจีนปน ให้เขียนใหม่หนึ่งครั้งก่อนที่คนจะได้อ่าน"""
     asked = False
+    before = ""
 
     def check(text: str) -> Check:
-        nonlocal asked
+        nonlocal asked, before
+        text, before = carried(text, before), ""
         told = f"{prose(text)} {field('WHY', text)}".strip()
         words = STRANGE.findall(told)
         found_nothing = "none" in (field("TEST", text).lower(), field("TRY", text).lower())
         if asked or found_nothing or not told or (THAI.search(told) and not words):
             return verify(text)
-        asked = True
+        asked, before = True, text
         wrong = f"cannot read {', '.join(dict.fromkeys(words))}" if words else "will read this"
         return Check(False, f"{UNREADABLE} {wrong}. Send the same last reply again, all in Thai.")
 

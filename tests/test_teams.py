@@ -27,7 +27,8 @@ def checks(name, *pairs):
         f"    def test_it(self):\n{lines}\nEND\n```"
     )
     run = f"TEST: python -m unittest tests.{name} -q"
-    return [write, f"ดู {name}\n{run}\nSUITE: python -m unittest -q\nTASK_DONE"]
+    ready = f"ดู {name}\n{run}\nSUITE: python -m unittest -q\nTASK_DONE"
+    return [write, ready, ready]  # พอถูกถามต่อว่ายังขาดอะไร ก็ยืนยันอันเดิม
 
 
 def script(tests, fix, number, *review):
@@ -88,20 +89,22 @@ def test_picks_the_answer_that_passes_the_tests_of_every_team(play, shop):
     assert "qty >= BULK_QTY" in (shop / "shop" / "pricing.py").read_text(encoding="utf-8")
 
 
-def test_says_so_when_teams_disagree(play):
+def test_a_test_that_not_even_its_own_team_can_pass_does_not_count(play):
     result, events = play(
         script(checks("test_a", (10, 900)), RIGHT, 1),
         script(checks("test_a", (10, 900), (9, 900)), RIGHT, 2),
-        # ทีมนี้เข้าใจผิด และแก้ให้ตรงกับที่ตัวเองเข้าใจไม่สำเร็จ แต่เทสต์ของมันยังได้สอบทุกคำตอบ
+        # ทีมนี้คิดเลขผิด และไม่มีทางแก้โค้ดให้ตรงกับที่ตัวเองคิด
         script(checks("test_c", (10, 950)), "```bash\ntrue\n```", 3),
         max_steps=2,
     )
-    assert result.winner and not result.cross.sure
-    assert [test.note for test in result.cross.against] == ["ดู test_c"]
+    assert result.winner and result.cross.sure and result.cross.against == ()
+    assert [(void.proof.note, void.answer) for void in result.cross.void] == [("ดู test_c", "")]
     report = (result.folder / "report.md").read_text(encoding="utf-8")
-    assert "## ยังไม่มั่นใจ" in report and "ผ่าน 2 จาก 3 เทสต์" in report and "- ดู test_c" in report
+    assert "## มั่นใจ" in report and "ผ่านเทสต์ทั้ง 2 อัน" in report
+    assert "ไม่นับเทสต์ 1 อัน" in report and "- ดู test_c" in report  # แต่คนยังได้เห็นว่ามีคนคิดไม่ตรง
     assert "| ทีมที่ 3 | บทที่เตรียมไว้ | แก้ไม่สำเร็จ |" in report
-    assert events[-1]["event"] == "finish" and events[-1]["sure"] is False
+    (void,) = [event["tests"] for event in events if event["event"] == "void"]
+    assert list(void.values()) == [teams.NOBODY]
     story = [(e["actor"], e["event"]) for e in events if e.get("team") == 3]
     assert ("tester-3", "proof") in story and story[-1] == ("fixer-3", "end")
 
@@ -119,14 +122,21 @@ def test_one_team_that_misunderstood_does_not_win_with_its_own_test(play):
     assert passed == [[True] * 3, [True] * 3, [False, True, False], [True] * 3]
     assert result.winner.actor == "team-1" and not result.cross.sure
     assert [test.note for test in result.cross.against] == ["ดู test_b"]
+    report = (result.folder / "report.md").read_text(encoding="utf-8")
+    assert "## ยังไม่มั่นใจ" in report and "ผ่าน 2 จาก 3 เทสต์" in report and "- ดู test_b" in report
+    assert events[-1]["event"] == "finish" and events[-1]["sure"] is False
 
 
-def test_what_only_one_team_changed_is_not_overlooked(play, shop):
+def test_what_only_one_team_changed_is_not_overlooked(play, shop, tmp_path):
     for name in ("tax", "stock"):
         (shop / "shop" / f"{name}.py").write_text("RATE = 7\n", encoding="utf-8")
     also = RIGHT.replace("\n```", "\necho '# ปัดขึ้น' >> shop/{}.py\n```")
     small = script(checks("test_a", (10, 900)), RIGHT, 1)
     result, _ = play(small, script(checks("test_b", (10, 900)), also.format("tax"), 2))
+    assert result.winner.actor == "team-2" and result.cross.sure
+    # ทีม 2 ยังตรวจไม่จบ แต่ทีม 1 ที่ได้คำตอบแบบเดียวกันตรวจจบแล้ว
+    job = BugJob(repo=shop, bug=demo.BUG, protect=("tests",), out=tmp_path / "judge")
+    result = teams.judge(job, machines(result, tmp_path, 2, "claim"), lambda event: None)
     assert result.winner.actor == "team-2" and result.cross.sure
 
     result, events = play(
@@ -149,7 +159,8 @@ def test_an_answer_is_not_lost_because_its_own_test_is_wrong(play):
         max_steps=2,
     )
     assert result.winner.actor == "team-2" and result.winner.summary == "ทีม 2 แก้แล้ว"
-    assert not result.cross.sure and [test.note for test in result.cross.against] == ["ดู test_b"]
+    assert [void.proof.note for void in result.cross.void] == ["ดู test_b"]
+    assert not result.cross.sure and result.cross.doubts  # ยังไม่มีใครตรวจคำตอบนี้จนจบ
     assert "qty >= BULK_QTY" in result.patch.decode() and "test_c.py" in result.patch.decode()
 
     breaks = "```bash\nsed -i 's/unit_price \\* qty/900/' shop/pricing.py\n```"
@@ -175,7 +186,7 @@ def test_says_what_the_teams_were_stuck_on(play):
 def test_a_test_that_its_own_team_calls_wrong_holds_nobody_up(play):
     def reviewed(name, fix, number, price, answer):
         """ตัวจับผิดเจอจริงว่า 9 ชิ้นก็ได้ลด แต่คิดราคาที่ควรได้มาเป็น price"""
-        write, last = checks(name, (9, price))
+        write, last, _ = checks(name, (9, price))
         case = last.replace(f"ดู {name}", f"WHY: 9 ชิ้นไม่ควรลด ({number})").partition("\nSUITE")[0]
         cast = script(
             checks(f"test_{number}", (10, 900)), SLOPPY, number, write, case + "\nTASK_DONE"
@@ -254,6 +265,19 @@ def test_teams_that_correct_the_same_old_test_agree(play, shop):
     assert "1800" not in (shop / "tests" / "test_pricing.py").read_text(encoding="utf-8")
 
 
+def test_another_correction_of_the_same_old_test_counts_once(play):
+    other = changes_a_rule(3, correct("1500)"))
+    other["tester"] = checks("test_3", (20, 1500))
+    other["fixer-3"][0] = other["fixer-3"][0].replace("0.2 if", "0.25 if")
+    result, events = play(
+        changes_a_rule(1, correct("1600)")), changes_a_rule(2, correct("2000 - 400)")), other
+    )
+    assert result.winner.actor in ("team-1", "team-2") and not result.cross.sure
+    assert [test.note for test in result.cross.against] == ["ดู test_3"]
+    (void,) = [event["tests"] for event in events if event["event"] == "void"]
+    assert list(void) == [0, 3] and "ไปอีกแบบ" in void[3]
+
+
 def test_one_team_cannot_declare_an_old_test_outdated_alone(play):
     result, _ = play(
         changes_a_rule(1, correct("1600)")),
@@ -286,28 +310,31 @@ def test_one_team_alone_is_never_sure(play):
         play(nothing(1), nothing(2), max_steps=2)
 
 
+def machines(result, place, stopped, event):
+    """งานของแต่ละทีมเหมือนมาจากคนละเครื่อง เครื่องของทีม stopped ถูกปิดทันทีหลัง event"""
+    folders = {}
+    for team in (result.folder / "teams").iterdir():
+        folders[int(team.name)] = shutil.copytree(team, place / f"machine-{team.name}")
+    trace = folders[stopped] / "trace.jsonl"
+    lines = trace.read_text(encoding="utf-8").splitlines(keepends=True)
+    cut = next(at for at, line in enumerate(lines) if f'"event": "{event}"' in line)
+    trace.write_text("".join(lines[: cut + 1]), encoding="utf-8")
+    return dict(sorted(folders.items()))
+
+
 def test_a_team_that_ran_out_of_time_still_counts(play, shop, tmp_path):
     result, _ = play(
         script(checks("test_a", (10, 900)), SLOPPY, 1),
         script(checks("test_b", (10, 900), (9, 900)), RIGHT, 2),
         critic_rounds=1,
     )
-    # เหมือนเครื่องของทีม 2 ถูกปิดตอนตัวจับผิดกำลังทำงาน
-    folders = {}
-    for number in (1, 2):
-        folders[number] = shutil.copytree(
-            result.folder / "teams" / str(number), tmp_path / f"machine-{number}"
-        )
-    trace = folders[2] / "trace.jsonl"
-    lines = trace.read_text(encoding="utf-8").splitlines(keepends=True)
-    cut = next(place for place, line in enumerate(lines) if '"event": "passed"' in line)
-    trace.write_text("".join(lines[: cut + 1]), encoding="utf-8")
+    folders = machines(result, tmp_path, 2, "passed")  # ปิดตอนตัวจับผิดกำลังทำงาน
 
     told = []
     job = BugJob(repo=shop, bug=demo.BUG, protect=("tests",), out=tmp_path / "judge")
     again = teams.judge(job, folders, told.append)
     assert again.winner.actor == "team-2" and again.cross.passed == again.cross.tests == 2
-    assert again.cross.doubts == ("ทีมที่ทำคำตอบนี้ยังตรวจไม่จบ",) and not again.cross.sure
+    assert not again.cross.sure and "ตรวจจนจบ" in again.cross.doubts[0]
     assert "qty >= BULK_QTY" in again.patch.decode()
     # หน้าเว็บเล่นย้อนหลังได้ครบทุกทีม เวลาต้องไม่ย้อนกลับ
     times = [event["t"] for event in told if event["event"] != "preparing"]

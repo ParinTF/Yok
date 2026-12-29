@@ -263,11 +263,11 @@ public class TenPiecesTests
     scripts = {
         "tester": [
             f"```bash\ncat > {new} <<'EOF'\n{code}EOF\ndotnet test --filter TenPieces\n```",
-            "TEST: dotnet test --filter TenPieces\nSUITE: dotnet test\nTASK_DONE",
+            *["TEST: dotnet test --filter TenPieces\nSUITE: dotnet test\nTASK_DONE"] * 2,
         ],
         "fixer-1": [
             "```bash\nsed -i 's/qty > BulkQty/qty >= BulkQty/' Shop/Pricing.cs\ndotnet test\n```",
-            "TASK_DONE",
+            *["TASK_DONE"] * 2,  # อาจถูกถามกลับว่าที่อื่นที่เขียนแบบเดียวกันต้องแก้ด้วยไหม
         ],
     }
     shown: list[Proof] = []

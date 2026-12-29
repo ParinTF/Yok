@@ -80,9 +80,9 @@ SLOPPY = bash("sed -i 's/qty > BULK_QTY/qty > 8/' shop/pricing.py")
         ([RIGHT, "TASK_DONE"], ("right", "right", 1)),
         ([SLOPPY, "TASK_DONE"], ("wrong", "wrong", 1)),
         (["TASK_DONE", RIGHT, "TASK_DONE"], ("wrong", "right", 2)),
-        (["TASK_DONE", RIGHT, bash("true"), bash("true")], ("wrong", "right", 1)),
-        ([SLOPPY, "TASK_DONE", bash("true")], ("wrong", "wrong", 1)),
-        ([bash("true")] * 4, ("gave up", "gave up", 0)),
+        (["TASK_DONE", RIGHT, bash("ls"), bash("ls")], ("wrong", "right", 1)),
+        ([SLOPPY, "TASK_DONE", bash("ls")], ("wrong", "wrong", 1)),
+        ([bash("ls")] * 4, ("gave up", "gave up", 0)),
         ([], ("broke", "broke", 0)),
     ],
 )
@@ -114,7 +114,7 @@ def test_marks_also_say_how_sure_several_teams_were(image, tmp_path):
 
 def test_a_test_nobody_could_write_counts_as_giving_up(image, tmp_path):
     (task,) = exam.tasks(["discount"])
-    mark = exam.sit(task, lambda actor: Scripted([bash("true")]), 0, tmp_path, quiet, max_steps=1)
+    mark = exam.sit(task, lambda actor: Scripted([bash("ls")]), 0, tmp_path, quiet, max_steps=1)
     assert mark.final == "gave up" and "เขียนเทสต์ที่จับบั๊กนี้ไม่ได้" in mark.note
 
     def offline(actor):

@@ -79,12 +79,14 @@ def _crossed(result: Result) -> str:
     doubts = "\n".join(
         f"- {doubt}" for doubt in [*(test.note for test in cross.against), *cross.doubts]
     )
-    refused = "\n".join(
-        f"- {dispute.proof.note}\n  - คนแก้บอกว่าเทสต์ผิด: {dispute.answer}" for dispute in cross.void
+    void = "\n".join(
+        f"- {dispute.proof.note}"
+        + (f"\n  - คนแก้บอกว่าเทสต์ผิด: {dispute.answer}" if dispute.answer else "")
+        for dispute in cross.void
     )
-    if refused:
-        why = "เพราะไม่มีคำตอบไหนผ่าน และทีมที่เขียนเองก็บอกว่ามันผิด"
-        refused = f"ไม่นับเทสต์ {len(cross.void)} อัน {why}\n\n{refused}"
+    if void:
+        why = "เพราะไม่มีคำตอบไหนผ่าน แม้แต่ของทีมที่เขียนมันเอง"
+        void = f"ไม่นับเทสต์ {len(cross.void)} อัน {why}\n\n{void}"
     rows = [
         f"| {name(repair.actor)}{' (เลือก)' if repair is result.winner else ''} | {repair.model} "
         f"| {len(result.missed.get(repair.actor, [])) if repair.solved else 'แก้ไม่สำเร็จ'} "
@@ -92,7 +94,7 @@ def _crossed(result: Result) -> str:
         for repair in result.repairs
     ]
     table = "| | โมเดล | ไม่ผ่านกี่เทสต์ | แก้กี่บรรทัด |\n|---|---|---|---|\n" + "\n".join(rows)
-    return "\n\n".join(filter(None, [lead, doubts, refused, table]))
+    return "\n\n".join(filter(None, [lead, doubts, void, table]))
 
 
 def report(job: Job, result: Result) -> str:

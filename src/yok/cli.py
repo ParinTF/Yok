@@ -9,9 +9,10 @@ import shutil
 import sys
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,10 @@ from .view import View
 
 BEAST = 3
 CRITIC_ROUNDS = 2
+RIVALS = 2  # กี่ทีมที่ย้ายเว็บ .NET แข่งกัน
+WHY = "error.txt"  # ทีมที่ทำต่อไม่ได้เขียนไว้ว่าเพราะอะไร
+LIMIT, MOVE_LIMIT = "90m", "110m"  # ให้แต่ละทีมทำได้นานแค่ไหน การย้ายรุ่นต้องเปิดเว็บสองรุ่นด้วย
+WAIT, MOVE_WAIT = "ปกติใช้เวลา 30 ถึง 60 นาที", "ปกติใช้เวลาราวหนึ่งชั่วโมง"  # บนเครื่องฟรีของ GitHub
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -200,19 +205,28 @@ def _issue(args: argparse.Namespace, console: Console) -> int:
 def _board(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
     """เปิดข้อความบอกความคืบหน้า ถ้าขอของใหม่ก็ตกลงชื่อกันก่อน แล้วบอก workflow ว่าต้องเปิดกี่เครื่อง"""
     plan, names, number = "", [], ""
-    teams = [] if issue.idle else [*range(1, args.board + 1)]
+    # เว็บเดิมเป็นเฉลยอยู่แล้ว ไม่ต้องมีหลายทีมมาช่วยยืนยัน ทีมที่สองมีไว้เผื่อทีมแรกไปไม่รอด
+    count = 0 if issue.idle else min(args.board, RIVALS) if issue.move else args.board
+    teams = [*range(1, count + 1)]
     if teams:
         try:
-            if issue.new and len(teams) > 1:
+            if issue.move:
+                with github.checkout(issue) as folder:
+                    upgrade.check(_move(args, issue, folder))
+            elif issue.new and len(teams) > 1:
                 with github.checkout(issue) as folder:
                     job = _job(args, issue.place(folder), issue.text)
                     plan, names = bugs.plan(job, _model_for(args)("planner"), view)
         except Exception as error:
             github.comment(issue, f"ยังไม่ได้เริ่ม\n\n```\n{error}\n```", "tried")
             raise
-        number = github.open_board(issue, args.board, plan, names)
+        # โมเดลเปิดบน CPU ช้าพอที่คนควรรู้ว่าปิดหน้านี้ไปทำอย่างอื่นก่อนได้
+        wait = (MOVE_WAIT if issue.move else WAIT) if args.base_url else ""
+        number = github.open_board(issue, count, plan, names, wait)
     with Path(os.environ.get("GITHUB_OUTPUT", os.devnull)).open("a", encoding="utf-8") as output:
-        output.write(f"teams={teams}\nboard={number}\n")
+        output.write(
+            f"teams={teams}\nboard={number}\nlimit={MOVE_LIMIT if issue.move else LIMIT}\n"
+        )
     return 0
 
 
@@ -220,7 +234,9 @@ def _team(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
     """ทำ issue นี้ในฐานะทีมเดียว เก็บงานไว้ให้อีกเครื่องเอาไปสอบไขว้"""
     board, names = None, []
     if args.progress:
-        board = github.Board(issue.repo, args.progress, args.team, args.enough)
+        # ย้ายรุ่นไม่ต้องสอบไขว้ ทีมแรกที่เสร็จก็พอแล้ว
+        enough, checked = (1, 1) if issue.move and args.enough else (args.enough, args.checked)
+        board = github.Board(issue.repo, args.progress, args.team, enough, checked)
         names = github.agreed(issue, args.progress)
 
     def listen(event: dict[str, Any]) -> None:
@@ -229,13 +245,23 @@ def _team(args: argparse.Namespace, view: View, issue: github.Issue) -> int:
             board(event)
 
     with github.checkout(issue) as folder:
-        job = _job(args, issue.place(folder), bugs.agree(issue.text, names))
-        job = replace(job, number=args.team, new=issue.new)
+        job: session.Job
+        if issue.move:
+            job = replace(_move(args, issue, folder), number=args.team)
+            work = partial(upgrade.run, job, _model_for(args), listen)
+        else:
+            job = _job(args, issue.place(folder), bugs.agree(issue.text, names))
+            job = replace(job, number=args.team, new=issue.new)
+            work = partial(bugs.run, job, _model_for(args), bugs.unasked, listen)
         try:
             with board.waiting() if board else nullcontext():
-                view.finish(bugs.run(job, _model_for(args), bugs.unasked, listen))
+                view.finish(work())
         except github.Enough as reason:
             view.console.print(str(reason))
+        except Exception as error:
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / WHY).write_text(str(error), encoding="utf-8")
+            raise
     return 0
 
 
@@ -269,32 +295,48 @@ def _handle_issue(
 
     if not args.judge:
         tell("รับเรื่องแล้ว กำลังทำอยู่", "took")
+    stuck: Sequence[str] = ()
+    doubt = ""
     try:
         with github.checkout(issue) as folder:
-            job = replace(_job(args, issue.place(folder), issue.text), new=issue.new)
-            if args.judge:
-                result = teams.judge(job, _folders(args.judge), view)
+            if issue.move and args.judge:
+                done = [*_folders(args.judge).values()]
+                place, stuck = upgrade.best(done), upgrade.stuck(done)
             else:
-                result = _solve(args, job, _model_for(args), approve, view)
-            view.finish(result)
-            url = github.open_pull_request(folder, issue, result.folder) if result.winner else ""
+                result = _do(args, issue, folder, approve, view)
+                view.finish(result)
+                place = result.folder if result.winner else None
+                stuck = objections(result)
+                doubt = " แต่ยังไม่มั่นใจ" if result.cross and not result.cross.sure else ""
+            url = github.open_pull_request(folder, issue, place) if place else ""
     except KeyboardInterrupt:
         tell("หยุดก่อนจะทำเสร็จ")
         raise
     except Exception as error:
         tell(f"ทำไม่สำเร็จ\n\n```\n{error}\n```")
         raise
-    if not url:
+    if not place:
         more = "เล่าเพิ่มในนี้ได้เลยว่าต้องเป็นยังไง แล้วจะลองใหม่ให้"
-        tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *objections(result), more]))
+        tell("\n\n".join(["ลองแล้วแต่ยังแก้ไม่ได้", *stuck, more]))
         return ""
-    doubt = " แต่ยังไม่มั่นใจ" if result.cross and not result.cross.sure else ""
     more = "ถ้ายังไม่ใช่หรืออยากได้อะไรเพิ่ม ตอบในนี้ได้เลย"
-    story = github.story(result.folder)
-    done = "ทำให้แล้ว" if issue.new else "แก้แล้ว"
+    story = github.story(place)
+    done = "ย้ายให้แล้ว" if issue.move else "ทำให้แล้ว" if issue.new else "แก้แล้ว"
     tell(f"{done}{doubt} [อ่านแล้วกดรับได้ที่นี่]({url})\n\n{story}\n\n{more}", "did")
     view.console.print(Text(f"เปิดดูได้ที่ {url}", "bold green"))
     return url
+
+
+def _do(
+    args: argparse.Namespace, issue: github.Issue, folder: Path, approve: bugs.Approve, view: View
+) -> session.Result:
+    """ทำตาม issue ในเครื่องนี้ หรือสอบไขว้งานที่หลายเครื่องทำไว้แล้ว"""
+    if issue.move:
+        return upgrade.run(_move(args, issue, folder), _model_for(args), view)
+    job = replace(_job(args, issue.place(folder), issue.text), new=issue.new)
+    if args.judge:
+        return teams.judge(job, _folders(args.judge), view)
+    return _solve(args, job, _model_for(args), approve, view)
 
 
 def _folders(place: Path) -> dict[int, Path]:
@@ -304,8 +346,9 @@ def _folders(place: Path) -> dict[int, Path]:
         # ถ้าเสร็จทีมเดียว GitHub จะวางของไว้ใน place เลย ไม่มีโฟลเดอร์ของทีม
         number = re.search(r"team-(\d+)$", trace.relative_to(place).parts[0])
         found[int(number[1]) if number else 1] = trace.parent
-    if not found:
-        raise session.JobError(f"ไม่มีงานของทีมไหนอยู่ใน {place}")
+    if not found:  # ล้มตั้งแต่ก่อนเริ่ม เช่น ลงของที่ repo ต้องใช้ไม่ได้ คนที่รออยู่ต้องได้รู้ว่าเพราะอะไร
+        reasons = dict.fromkeys(why.read_text("utf-8") for why in sorted(place.rglob(WHY)))
+        raise session.JobError("\n\n".join(reasons) or f"ไม่มีงานของทีมไหนอยู่ใน {place}")
     return dict(sorted(found.items()))
 
 
@@ -322,6 +365,20 @@ def _job(args: argparse.Namespace, repo: Path, bug: str) -> bugs.BugJob:
         image=args.image,
         setup=args.setup,
         network=args.network,
+        **_effort(args),
+    )
+
+
+def _move(args: argparse.Namespace, issue: github.Issue, folder: Path) -> upgrade.UpgradeJob:
+    """งานย้ายรุ่นตามที่ issue ขอ ถ้าใน repo มีไฟล์ข้อมูลอยู่ไฟล์เดียว ใช้เป็นข้อมูลเริ่มต้นของฐานข้อมูล"""
+    repo = issue.place(folder)
+    seeds = [file for kind in ("*.sql", "*.bak") for file in repo.glob(kind)]
+    return upgrade.UpgradeJob(
+        repo=repo,
+        visits=issue.visits,
+        databases=(("", seeds[0]),) if len(seeds) == 1 else (),
+        accept_eula=issue.terms,
+        setup=args.setup,
         **_effort(args),
     )
 
@@ -543,7 +600,10 @@ def _parser() -> argparse.ArgumentParser:
     issue.add_argument("--team", type=int, metavar="K", help="ทำในฐานะทีมที่ K แล้วเก็บงานไว้")
     issue.add_argument("--progress", metavar="ID", help="เลขของข้อความที่ใช้บอกความคืบหน้า")
     issue.add_argument(
-        "--enough", type=int, default=0, metavar="N", help="หยุดเมื่อมีทีมอื่นเสร็จแล้ว N ทีม ใช้กับ --team"
+        "--enough", type=int, default=0, metavar="N", help="หยุดเมื่อมีคำตอบแล้ว N ทีม ใช้กับ --team"
+    )
+    issue.add_argument(
+        "--checked", type=int, default=1, metavar="N", help="แต่ต้องมีทีมอื่นตรวจเสร็จแล้ว N ทีมด้วย"
     )
     issue.add_argument("--judge", type=Path, metavar="DIR", help="สอบไขว้งานของทุกทีมใน DIR แล้วส่ง")
     issue.set_defaults(action=_issue)

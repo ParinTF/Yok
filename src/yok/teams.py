@@ -31,6 +31,7 @@ from .session import Cross, JobError, Listen, Result, Run, conclude
 from .web import events
 
 AT_ONCE = 4  # สอบพร้อมกันกี่คอนเทนเนอร์
+NOBODY = "ไม่มีใครผ่าน แม้แต่ทีมที่เขียนมันเอง"
 
 
 @dataclass(frozen=True)
@@ -253,8 +254,10 @@ def _corrections(rows: Sequence[Row], place: int, own: bytes) -> bytes | None:
     return min(passed, key=lambda edits: (edits != b"", edits != own), default=None)
 
 
-def _choose(able: Sequence[Attempt], rows: Sequence[Row]) -> tuple[int, tuple[str, ...]] | None:
-    """เลือกหนึ่งคำตอบ พร้อมไฟล์ที่คำตอบอื่นเห็นว่าต้องแก้ด้วยแต่คำตอบนี้ไม่ได้แก้
+def _choose(
+    able: Sequence[Attempt], rows: Sequence[Row]
+) -> tuple[int, list[int], tuple[str, ...]] | None:
+    """เลือกหนึ่งคำตอบ พร้อมทุกคำตอบที่เป็นพวกเดียวกัน และไฟล์ที่พวกนั้นแก้แต่คำตอบนี้ไม่ได้แก้
 
     คำตอบที่ผ่านเทสต์ชุดเดียวกันเป๊ะคือพวกเดียวกัน เลือกพวกที่จำนวนคนคูณจำนวนเทสต์ที่ผ่านมากสุด ทีมที่เข้าใจ
     ผิดอยู่ทีมเดียวผ่านเทสต์ของตัวเองเสมอ ถ้านับแค่เทสต์ที่ผ่านมันจะชนะ วิธีนี้มาจาก CodeT (Chen และคณะ 2022)
@@ -279,7 +282,7 @@ def _choose(able: Sequence[Attempt], rows: Sequence[Row]) -> tuple[int, tuple[st
 
     best = min(alike, key=order)
     seen = frozenset[str]().union(*(able[place].places for place in alike))
-    return best, tuple(sorted(seen - able[best].places))
+    return best, alike, tuple(sorted(seen - able[best].places))
 
 
 def _settle(job: BugJob, run_: Run, lab: Lab, folders: dict[int, Path]) -> Result:
@@ -295,41 +298,59 @@ def _settle(job: BugJob, run_: Run, lab: Lab, folders: dict[int, Path]) -> Resul
             "tests": [{"team": team, **show(test)} for team, test in tests],
         },
     )
-    rows = cross(
-        lab,
-        tests,
-        [attempt.fix for attempt in able],
-        lambda place, row: run_.record("job", "row", {"test": place, "passed": [*row.passed]}),
+    numbered = dict(
+        enumerate(
+            cross(
+                lab,
+                tests,
+                [attempt.fix for attempt in able],
+                lambda place, row: run_.record(
+                    "job", "row", {"test": place, "passed": [*row.passed]}
+                ),
+            )
+        )
     )
-    # ตัวจับผิดบางทีคิดเลขผิดในเทสต์ของตัวเอง ถ้าไม่มีใครผ่านเลยและทีมของมันเองก็ไม่ยอมรับ ก็ไม่ควรถ่วงทุกคน
+    # ถ้าแม้แต่ทีมที่เขียนก็ทำให้ผ่านไม่ได้ แทบทุกครั้งคือเทสต์ที่คิดเลขผิด ไม่ควรถ่วงทุกคน แต่คนต้องได้เห็น
     refused = {attempt.number: attempt.refused for attempt in attempts}
     void = {
-        place: Dispute(row.test, refused[row.team][row.test.command])
-        for place, row in enumerate(rows)
-        if row.test.command in refused.get(row.team, {}) and True not in row.passed
+        place: Dispute(row.test, refused[row.team].get(row.test.command, ""))
+        for place, row in numbered.items()
+        if row.team and True not in row.passed
     }
-    reasons = {place: dispute.answer for place, dispute in void.items()}
-    if any(row.test.patch for row in rows if not row.team):
+    ignored = {
+        place: f"{NOBODY} คนแก้ในทีมนี้บอกว่า{dispute.answer}" if dispute.answer else NOBODY
+        for place, dispute in void.items()
+    }
+    if any(row.test.patch for row in numbered.values() if not row.team):
         # ทุกทีมเห็นตรงกันว่าเทสต์เดิมล้าสมัย ของที่ยังไม่ได้แก้จึงไม่ต้องถ่วงใคร
-        reasons |= {
+        ignored |= {
             place: "ทุกคำตอบเปลี่ยนสิ่งที่มันคุมอยู่ตามที่ขอ"
-            for place, row in enumerate(rows)
+            for place, row in numbered.items()
             if not row.team and not row.test.patch and True not in row.passed
         }
-    if reasons:
-        run_.record("job", "void", {"tests": reasons})
-        rows = [row for place, row in enumerate(rows) if place not in reasons]
+    rows = [row for place, row in numbered.items() if place not in ignored]
+    if chosen := _choose(able, rows):
+        best, alike, beyond = chosen
+        ours = {*touched(_corrections(rows, best, able[best].edits) or b"")}
+        ignored |= {
+            place: "คำตอบที่เลือกแก้เทสต์ไฟล์เดียวกันนี้ไปอีกแบบ และผ่านแบบนั้นแล้ว"
+            for place, row in numbered.items()
+            if not row.team and row.test.patch and row.passed[best] is False
+            if {*row.test.files} <= ours
+        }
+        rows = [row for place, row in numbered.items() if place not in ignored]
+    if ignored:
+        run_.record("job", "void", {"tests": ignored})
     repairs = [_repair(attempt) for attempt in attempts]
     missed = {
         _actor(attempt): [row.test.note for row in rows if row.passed[place] is False]
         for place, attempt in enumerate(able)
     }
     winner, kept, patch, evidence, exam = None, [], b"", [], None
-    if chosen := _choose(able, rows):
-        best, beyond = chosen
+    if chosen:
         doubts = [f"ทีมอื่นแก้ `{file}` ด้วย แต่คำตอบนี้ไม่ได้แตะ" for file in beyond]
-        if not able[best].finished:
-            doubts.append("ทีมที่ทำคำตอบนี้ยังตรวจไม่จบ")
+        if not any(able[place].finished for place in alike):
+            doubts.append("ยังไม่มีทีมไหนที่ได้คำตอบแบบนี้ตรวจจนจบ")
         theirs = _counted(rows)
         exam = Cross(
             teams=len({row.team for row in theirs if row.team}),

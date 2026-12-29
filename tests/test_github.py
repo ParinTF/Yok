@@ -8,8 +8,12 @@ import sys
 
 import pytest
 
-from yok import cli, demo, github, models
+from yok import bugs, cli, demo, github, models
+from yok.agents import Repair
+from yok.loop import Usage
 from yok.models import ModelError, Scripted
+from yok.sandbox import SandboxError
+from yok.session import Result, conclude, open_run
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="gh ปลอมเป็นสคริปต์ที่ Windows เรียกตรงๆ ไม่ได้"
@@ -253,7 +257,7 @@ def test_a_reply_carries_on_from_the_earlier_branch(image, hub, tmp_path, monkey
         "```bash\nsed -i 's/1 - BULK_DISCOUNT/1 - (0.2 if qty >= 20 else BULK_DISCOUNT)/' "
         "shop/pricing.py\n```"
     )
-    scripts = {"tester": [more, ready], "fixer-1": [rule, "เพิ่มแล้ว\nTASK_DONE"]}
+    scripts = {"tester": [more, ready, ready], "fixer-1": [rule, "เพิ่มแล้ว\nTASK_DONE"]}
     monkeypatch.setattr(cli, "_model_for", lambda args: lambda actor: Scripted(scripts[actor]))
     (hub / "open").write_text('[{"url": "https://github.com/me/shop/pull/7"}]')
     assert cli.main(["issue", "me/shop#12", *out]) == 0
@@ -326,7 +330,7 @@ def test_several_machines_work_on_one_issue(image, hub, tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr(github.Board, "EVERY", 0)
     assert cli.main(["issue", "me/shop#12", "--board", "2"]) == 0
-    assert output.read_text(encoding="utf-8") == "teams=[1, 2]\nboard=1\n"
+    assert output.read_text(encoding="utf-8") == "teams=[1, 2]\nboard=1\nlimit=90m\n"
     assert told(hub)[0].count("กำลังเปิดเครื่อง") == 2
 
     review = [
@@ -367,8 +371,10 @@ def test_nobody_waits_for_the_slowest_team(image, hub, tmp_path, monkeypatch):
     monkeypatch.setattr(github.Board, "EVERY", 0)
     monkeypatch.setattr(github.Board, "LOOK", 0.5)
     monkeypatch.setattr(models, "_takes_tools", lambda *_: True)
-    assert cli.main(["issue", "me/shop#12", "--board", "3"]) == 0
+    model = ["--base-url", "http://127.0.0.1:9/v1", "--model", "qwen4"]
+    assert cli.main(["issue", "me/shop#12", "--board", "3", *model]) == 0
     fresh = told(hub)[0]
+    assert "ปกติใช้เวลา" in fresh  # โมเดลบน CPU ช้า คนจะได้รู้ว่าไม่ต้องนั่งเฝ้า
 
     def another_is_done():
         words = "| 1 | เสร็จแล้ว ขั้นที่ 9 ผ่านไป 9 นาที"
@@ -389,7 +395,7 @@ def test_nobody_waits_for_the_slowest_team(image, hub, tmp_path, monkeypatch):
         return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
 
     another_is_done()
-    assert team(2)[-1]["event"] == "finish" and "| 3 | เสร็จแล้ว" in told(hub)[0]
+    assert team(3)[-1]["event"] == "finish" and "| 3 | เสร็จแล้ว" in told(hub)[0]
 
     with socket.create_server(("127.0.0.1", 0)) as silent:  # รับคำขอแล้วไม่ตอบ เหมือนโมเดลที่คิดนาน
         thinking = models.load("qwen4", f"http://127.0.0.1:{silent.getsockname()[1]}/v1")
@@ -399,12 +405,13 @@ def test_nobody_waits_for_the_slowest_team(image, hub, tmp_path, monkeypatch):
                 another_is_done()
                 return thinking.ask(system, messages)
 
-        for slow in ("tester", "fixer-3"):
+        # ถ้าทีมนี้มีคำตอบแล้ว นับทีมนี้ด้วย เหลือแค่ตัวจับผิดซึ่งไม่ต้องรอ
+        for enough, slow, got in ((1, "tester", 0), (1, "fixer-3", 1), (2, "critic-3", 2)):
             (hub / "comments.json").write_text(json.dumps([fresh]), encoding="utf-8")
-            stopped = team(1, slow, Slow([]))
-            assert stopped[-1]["message"] == "อีก 1 ทีมเสร็จแล้ว ไม่ต้องรอทีมนี้"
+            stopped = team(enough, slow, Slow([]))
+            assert stopped[-1]["message"] == "มีคำตอบพอแล้ว ไม่ต้องรอทีมนี้"
             assert "| 3 | ใช้เท่าที่ทำไว้" in told(hub)[0]
-            assert any(event["event"] == "proof" for event in stopped) is (slow == "fixer-3")
+            assert [event["event"] in ("proof", "passed") for event in stopped].count(True) == got
 
 
 def test_teams_agree_on_names_before_they_build(image, hub, tmp_path, monkeypatch):
@@ -478,7 +485,10 @@ def test_a_plan_that_fails_is_told_and_thanks_start_nothing(image, hub, tmp_path
         assert bool(github.THANKS.match(words)) is polite, words
     reply(hub, "ขอบคุณครับ")
     assert cli.main(["issue", "me/shop#12", "--board", "2", *out]) == 0
-    assert output.read_text(encoding="utf-8") == "teams=[]\nboard=\n" and len(told(hub)) == 2
+    assert (
+        output.read_text(encoding="utf-8") == "teams=[]\nboard=\nlimit=90m\n"
+        and len(told(hub)) == 2
+    )
 
 
 def test_never_pushes_changes_to_workflows(image, hub, tmp_path, monkeypatch, capsys):
@@ -509,3 +519,136 @@ def test_missing_gh_says_how_to_get_it(monkeypatch):
     monkeypatch.setenv("PATH", "")
     with pytest.raises(github.GitHubError, match="cli.github.com"):
         github.read("me/shop", 12)
+
+
+MOVE_FORM = """### อยากให้ทำอะไร
+
+ย้ายเว็บเป็น .NET 10
+
+### โฟลเดอร์
+
+shop
+
+### เล่าให้ฟัง
+
+ย้ายให้หน่อย ดูหน้านี้ด้วย
+/api/orders/1
+- GET /report?year=2569
+FORM /login User=a&Password=b
+ราคา 10/20 ไม่ใช่หน้าเว็บ
+
+### ถ้าย้ายเว็บที่ใช้ SQL Server
+
+- [{tick}] ยอมรับ[เงื่อนไขของ SQL Server รุ่น Developer](https://example.com) เพราะต้องเปิดมัน"""
+
+
+def test_the_form_can_ask_for_a_move_to_the_new_dotnet():
+    issue = github.Issue("me/shop", 12, "yok: ย้ายเว็บยืมของ", MOVE_FORM.format(tick=" "))
+    assert (issue.move, issue.new, issue.terms) == (True, False, False)
+    assert issue.visits == (
+        "/api/orders/1",
+        "GET /report?year=2569",
+        "FORM /login User=a&Password=b",
+    )
+    assert "เงื่อนไข" not in issue.text and issue.text.startswith("ย้ายเว็บยืมของ\n\nย้ายให้หน่อย")
+    assert issue.fix_title == "ย้ายรุ่น #12: ย้ายเว็บยืมของ"
+    assert github.Issue("me/shop", 12, "x", MOVE_FORM.format(tick="X")).terms
+    # ย้ายไปแล้ว สิ่งที่ตอบต่อมาคือเรื่องอื่น
+    later = github.Issue("me/shop", 12, "x", MOVE_FORM, ("หน้ายืมของเพี้ยน",), done=1)
+    assert not later.move and later.fix_title.startswith("แก้")
+    assert not github.Issue("me/shop", 13, "ใช้กับ .NET 8 ไม่ได้", "มันพัง").move
+
+
+def site(hub, project, code=""):
+    """เปลี่ยน repo ใน GitHub จำลองให้เป็นเว็บ .NET"""
+    issues = {"12": {"title": "ย้ายเว็บ", "body": MOVE_FORM.format(tick=" "), "labels": ["yok"]}}
+    (hub / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+    work = hub / "site"
+    git("clone", "-q", str(hub / "remote.git"), str(work), cwd=hub)
+    (work / "shop" / "Site.csproj").write_text(project, encoding="utf-8")
+    (work / "shop" / "appsettings.json").write_text(code or "{}", encoding="utf-8")
+    git("add", "-A", cwd=work)
+    git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "site", cwd=work)
+    git("push", "-q", "origin", "main", cwd=work)
+
+
+SITE = """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup>
+<TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup>{more}</Project>
+"""
+
+
+def test_two_teams_race_to_move_a_site(hub, tmp_path, monkeypatch):
+    site(hub, SITE.format(more=""))
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    assert cli.main(["issue", "me/shop#12", "--board", "5"]) == 0
+    assert output.read_text("utf-8") == "teams=[1, 2]\nboard=1\nlimit=110m\n"
+    assert "ให้ 2 ทีมทำแยกกัน" in told(hub)[0] and "ทุกหน้ายังตอบเหมือนเดิม" in told(hub)[0]
+
+    seen = []
+
+    def move(job, model_for, listen):
+        """แทนการย้ายจริง ทีมแรกแก้เยอะกว่า ทีมสองย้ายได้เรียบร้อยกว่า"""
+        seen.append((job.number, job.visits, job.accept_eula, job.databases))
+        with open_run(job, listen, "upgrade", "ย้าย") as run:
+            old = b"-<TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>\n"
+            new = old.replace(b"-", b"+").replace(b"netcoreapp3.1", b"net10.0")
+            head = b"--- a/Site.csproj\n+++ b/Site.csproj\n@@ -1,2 +1,2 @@\n"
+            patch = head + b' <Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup>\n' + old + new
+            name = f"fixer-{job.number}"
+            done = Repair(
+                name, "m", True, "done", 3, patch, 9 - job.number, f"ทีม {job.number} ย้ายแล้ว"
+            )
+            result = Result(
+                run.folder, "ย้าย", done, (done,), (), {}, ("ทุกหน้าเหมือนเดิม",), patch, 60, Usage()
+            )
+            conclude(job, run, result)
+            return result
+
+    monkeypatch.setattr(cli.upgrade, "run", move)
+    monkeypatch.setattr(cli, "_model_for", lambda args: None)
+    teams = tmp_path / "teams"
+    for number in ("1", "2"):
+        place = ["--out", str(teams / f"team-{number}")]
+        assert cli.main(["issue", "me/shop#12", "--team", number, *place]) == 0
+    visits = ("/api/orders/1", "GET /report?year=2569", "FORM /login User=a&Password=b")
+    assert seen == [(1, visits, False, ()), (2, visits, False, ())]
+
+    judge = [
+        "issue",
+        "me/shop#12",
+        "--judge",
+        str(teams),
+        "--comment",
+        "--out",
+        str(tmp_path / "runs"),
+    ]
+    assert cli.main(judge) == 0
+    assert "ย้ายให้แล้ว" in told(hub)[-1] and "ทีม 2 ย้ายแล้ว" in told(hub)[-1]
+    (created,) = calls(hub, "pr", "create")
+    assert created[created.index("--title") + 1] == "ย้ายรุ่น #12: ย้ายเว็บ"
+    (branch,) = branches(hub)
+    assert "net10.0" in git("show", f"{branch}:shop/Site.csproj", cwd=hub / "remote.git")
+
+
+def test_a_move_that_needs_a_decision_first_opens_no_machines(hub, tmp_path, monkeypatch):
+    client = '<ItemGroup><PackageReference Include="System.Data.SqlClient" /></ItemGroup>'
+    linked = '{"ConnectionStrings": {"Main": "Server=.;Database=Shop;Trusted_Connection=True"}}'
+    site(hub, SITE.format(more=client), linked)
+    assert cli.main(["issue", "me/shop#12", "--board", "5"]) == 2
+    assert "ติ๊กช่องยอมรับ" in told(hub)[-1] and "SQL Server (Shop)" in told(hub)[-1]
+
+
+def test_why_nobody_could_start_reaches_the_issue(hub, tmp_path, monkeypatch):
+    def broken(*args):
+        raise SandboxError("ลงของที่ repo ต้องใช้ไม่สำเร็จ")
+
+    monkeypatch.setattr(bugs, "run", broken)
+    monkeypatch.setattr(cli, "_model_for", lambda args: None)
+    teams = tmp_path / "teams"
+    for number in ("1", "2"):
+        assert (
+            cli.main(["issue", "me/shop#12", "--team", number, "--out", str(teams / number)]) == 2
+        )
+    assert cli.main(["issue", "me/shop#12", "--judge", str(teams), "--comment"]) == 2
+    assert told(hub)[-1].count("ลงของที่ repo ต้องใช้ไม่สำเร็จ") == 1
