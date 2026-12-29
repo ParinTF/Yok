@@ -127,11 +127,11 @@ yok opens SQL Server Developer in a container, points the connection strings in 
 
 ## Give it a job from your phone
 
-[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub, and stops waiting once three are done. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
+[Open an issue with the yok form](https://github.com/ParinTF/Yok/issues/new?template=yok.yml), or put the label `yok` on any issue. A [workflow](.github/workflows/issue.yml) then lets five teams work on it, each on a machine of its own at GitHub, and stops waiting once four are done. One comment shows how far every team is. In the end the issue gets what was changed, whether yok is sure, the evidence, a link to review and a replay of every step that opens on the phone.
 
 If it is not what you meant, or you want more, reply in the issue. yok goes on from there and updates the same pull request. What you write while the teams are still at work is taken up when they are done.
 
-It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes about half an hour for a bug, sometimes an hour. Something new takes a little longer. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
+It uses the secret `ANTHROPIC_API_KEY` if there is one. Then there are two teams, because each of them costs money. Without it, the open model from above runs on the CPU of the runners, which is free for public repositories and takes about 40 minutes for a bug, sometimes an hour, and about an hour for something new. The variable `YOK_TEAMS` in the settings of the repository changes the number of teams. Only the owner can start it with the form, only people with rights in the repository can add a label, and only their replies are read.
 
 For your own repository, add this as `.github/workflows/yok.yml` and create a label named `yok`. An issue that also has GitHub's label `enhancement` asks for something new, any other reports a bug:
 
@@ -156,30 +156,31 @@ The same works from your own machine with [gh](https://cli.github.com) logged in
 
 ## How good is it?
 
-The folder [`exam`](exam) has 37 tasks with known answers: 28 bugs in Python, C#, TypeScript and Go, seven things to add, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. In most of the bugs the same mistake also sits somewhere that the report does not mention, and only the code or its comments give it away.
+The folder [`exam`](exam) has 40 tasks with known answers: 28 bugs in Python, C#, TypeScript and Go, seven things to add, three rules to change although old tests still check them, and two .NET upgrades, one with SQL Server. Results are marked with tests that neither the agents nor yok get to see. In most of the bugs the same mistake also sits somewhere that the report does not mention, and only the code or its comments give it away.
 
-The open model from above did them on GitHub's free machines, the way the form does it: five teams, judged when three are done.
+The open model from above did them on GitHub's free machines, the way the form does it: five teams, judged when four are done.
 
 | | Right | yok was sure | Of those, right | Minutes on average |
 |---|---|---|---|---|
-| 28 bugs | 24 | 18 | 16 | 29 |
-| 7 things to add | 5 | 4 | 4 | 40 |
+| 28 bugs | 25 | 21 | 20 | 34 |
+| 7 things to add | 4 | 3 | 2 | 48 |
+| 3 rules to change | 3 | 0 | – | 59 |
 
-Opening the machines and judging adds about five minutes. The workflow always downloads the same version of the model, because files can change behind their name. A single team was right 79% of the time, and cannot tell when it is not. One agent with a reviewer did both upgrades twice. All four came out right, in 42 to 80 minutes.
+Opening the machines and judging adds about five minutes. The workflow always downloads the same version of the model, because files can change behind their name. A single team was right 81% of the time, and cannot tell when it is not. One agent with a reviewer did both upgrades twice. All four came out right, in 42 to 80 minutes.
 
 The version before this one was a single agent with a reviewer, and an older model, Qwen3.6 35B:
 
 | | Before | Now |
 |---|---|---|
-| 15 bugs that it was measured with then | 21 of 29 runs | 13 of 15 |
+| 15 bugs that it was measured with then | 21 of 29 runs | 14 of 15 |
 | Nine bugs that it had never seen | 4 of 9 | 9 of 9 |
-| Minutes on average | 78 | 29 |
+| Minutes on average | 78 | 34 |
 
 These numbers are a little too good. The instructions for the agents were improved while watching most of these tasks, and how the judge chooses was settled on all of them. Eight tasks were new to the agents the first time they were measured. All eight came out right then, and yok was sure of six.
 
-The things to add were run several times while the planning was changed. The table shows the last round, and earlier ones had three to six right. One answer key was corrected on the way: it refused a CSV file with quotes around every value, which is valid.
+All of them were run several times while yok was changed, and the table shows the last round. Earlier rounds had 22 to 25 of the bugs right, three to six of the things to add, and two of the rules to change. One answer key was corrected on the way: it refused a CSV file with quotes around every value, which is valid.
 
-When yok was sure and wrong, every team had overlooked the same thing. So read what was changed before you use it, above all with a small model.
+When yok was sure and wrong, no test of any team had caught what was wrong. So read what was changed before you use it, above all with a small model.
 
 To measure another model, run `uv run yok exam --teams 3` with the options for that model, or start the `exam` workflow in the Actions tab. Claude has not been measured yet, because that needs an API key.
 
@@ -218,7 +219,7 @@ Every agent is the same small loop in [`loop.py`](src/yok/loop.py) with differen
 
 **Agreement counts, not just passed tests.** The judge runs every test on every answer. Answers that pass exactly the same tests form a group, and the group with the most answers times passed tests wins, as in [CodeT](https://arxiv.org/abs/2207.10397). Otherwise a team that misunderstood the request could win with a test that only its own answer passes. Within the group the judge takes the answer that touches the most existing files, because a mistake that only one team noticed in another file is usually real. If there are several, it prefers one that its own team finished checking. It says "sure" only when that answer passes the tests of at least two teams without exception, its own team had finished checking it, and no other answer in the group changed a file that it left alone.
 
-**Every team keeps its reviewer.** Of the answers that three teams were sure of, about 10% were wrong on the tasks above. Without the tests that the reviewers wrote it would have been 14%, and waiting for more teams would not have helped. With them, five teams get it down to 7%.
+**Every team keeps its reviewer.** In an earlier run of the tasks above, about 10% of the answers that three teams were sure of were wrong. Without the tests that the reviewers wrote it would have been 14%, and more teams would not have helped. With them, five teams got it down to 7%.
 
 **The plan settles names and nothing else.** Before the teams build something new they agree on names and types, so that they can run each other's tests. The planner used to write more than that. Once it said how to sort, and was wrong. All five teams followed it, and yok was sure. Now every team has to read everything else in the request for itself.
 
