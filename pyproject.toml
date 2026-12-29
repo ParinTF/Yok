@@ -14,7 +14,7 @@ dependencies = [
 yok = "yok.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=9", "ruff>=0.17"]
+dev = ["pytest>=9", "pytest-xdist>=3.8", "ruff>=0.17"]
 
 [build-system]
 requires = ["hatchling"]

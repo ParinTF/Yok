@@ -16,20 +16,20 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run ruff check . && uv run ruff format --check .
-      - run: uv run pytest -q --durations=5
+      - run: uv run pytest -q -n 4 --durations=5
         env:
           YOK_ONLINE: "1"
       - run: uv run yok demo
 
   windows:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
@@ -59,7 +59,7 @@ jobs:
         run: |
           $address = (wsl -d Ubuntu-24.04 -- hostname -I).Trim().Split(" ")[0]
           "DOCKER_HOST=tcp://${address}:2375" | Add-Content $env:GITHUB_ENV
-      - run: uv run pytest -q --durations=5
+      - run: uv run pytest -q -n 4 --durations=5
       - run: uv run yok demo
       - run: uv run yok demo upgrade
       - if: failure()
